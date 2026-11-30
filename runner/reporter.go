@@ -66,8 +66,9 @@ func (r *TextReporter) Finish(allOffenses []cop.Offense, filesInspected int) {
 
 	if len(allOffenses) > 0 {
 		writef(r.Out, "\nOffenses:\n\n")
+		var source sourceLines
 		for _, o := range allOffenses {
-			r.printOffense(o)
+			r.printOffense(o, &source)
 		}
 		writef(r.Out, "\n")
 	}
@@ -80,7 +81,7 @@ func (r *TextReporter) Finish(allOffenses []cop.Offense, filesInspected int) {
 	}
 }
 
-func (r *TextReporter) printOffense(o cop.Offense) {
+func (r *TextReporter) printOffense(o cop.Offense, source *sourceLines) {
 	writef(r.Out, "%s:%d:%d: %s%s%s: %s%s%s: %s\n",
 		o.Pos.Filename, o.Pos.Line, o.Pos.Column,
 		o.Severity.Color(), o.Severity.String(), resetColor,
@@ -89,8 +90,7 @@ func (r *TextReporter) printOffense(o cop.Offense) {
 	)
 
 	// Print source context.
-	line, err := readLine(o.Pos.Filename, o.Pos.Line)
-	if err == nil {
+	if line, ok := source.line(o.Pos.Filename, o.Pos.Line); ok {
 		writef(r.Out, "%s\n", line)
 		underline := strings.Repeat(" ", o.Pos.Column-1)
 		length := o.End.Column - o.Pos.Column
@@ -99,6 +99,29 @@ func (r *TextReporter) printOffense(o cop.Offense) {
 		}
 		writef(r.Out, "%s%s%s%s\n", underline, o.Severity.Color(), strings.Repeat("^", length), resetColor)
 	}
+}
+
+// sourceLines holds the lines of the file read last. Offenses arrive grouped
+// by file, so one entry is enough to read each file once. The zero value
+// stands for the empty filename, which is never readable.
+type sourceLines struct {
+	filename string
+	lines    []string
+}
+
+// line returns the 1-based line of filename. It reports false when the file is
+// unreadable or has no such line.
+func (s *sourceLines) line(filename string, number int) (string, bool) {
+	if s.filename != filename {
+		s.filename, s.lines = filename, nil
+		if data, err := os.ReadFile(filename); err == nil {
+			s.lines = strings.Split(string(data), "\n")
+		}
+	}
+	if number < 1 || number > len(s.lines) {
+		return "", false
+	}
+	return s.lines[number-1], true
 }
 
 // JSONReporter emits a single JSON document at Finish containing every
