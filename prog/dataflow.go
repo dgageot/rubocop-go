@@ -52,13 +52,24 @@ type TraceOptions struct {
 // recursion through cycles (loops lowered to phi, mutually recursive
 // functions) terminates.
 func (p *Program) Origins(v ssa.Value, opts TraceOptions) []ssa.Value {
+	return p.OriginsOfAll([]ssa.Value{v}, opts)
+}
+
+// OriginsOfAll computes the sources that flow into any of values. It is
+// [Program.Origins] for a batch: every walk shares one visited set, so a
+// value that several of them reach is traced once. The result holds what
+// Origins returns for each value in turn, without the origins that an earlier
+// value already found.
+func (p *Program) OriginsOfAll(values []ssa.Value, opts TraceOptions) []ssa.Value {
 	t := &tracer{
 		prog:      p,
 		opts:      opts,
 		seen:      map[ssa.Value]bool{},
 		seenCalls: map[callResult]bool{},
 	}
-	t.walk(v)
+	for _, v := range values {
+		t.walk(v)
+	}
 	return t.origins
 }
 

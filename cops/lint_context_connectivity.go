@@ -53,31 +53,29 @@ func NewLintContextConnectivity() *prog.Func {
 		roots := rootContexts(p.Program)
 
 		// Trace every consumed context value back to its producers, and
-		// report any producer that is a detached root.
-		seen := map[ssa.Value]bool{}
+		// report any producer that is a detached root. One batch traces a
+		// context once, however many consumers it reaches.
+		var consumed []ssa.Value
 		for _, fn := range p.Program.AllFunctions() {
-			for _, cv := range consumedContexts(fn) {
-				origins := p.Program.Origins(cv, prog.TraceOptions{
-					Redirect: derivationParent,
-				})
-				for _, o := range origins {
-					call, ok := o.(*ssa.Call)
-					if !ok || !prog.IsContextRootCall(call) {
-						continue
-					}
-					if roots[call] || seen[call] {
-						continue
-					}
-					seen[call] = true
-					p.Reportf(call.Pos(),
-						"detached context: %s is created from nothing and never "+
-							"connected to the program's root context; derive it from an "+
-							"in-scope context instead (or annotate the line with "+
-							"//rubocop:disable Lint/ContextConnectivity if it is an "+
-							"intentional independent root)",
-						rootCallName(call))
-				}
+			consumed = append(consumed, consumedContexts(fn)...)
+		}
+		seen := map[ssa.Value]bool{}
+		for _, o := range p.Program.OriginsOfAll(consumed, prog.TraceOptions{Redirect: derivationParent}) {
+			call, ok := o.(*ssa.Call)
+			if !ok || !prog.IsContextRootCall(call) {
+				continue
 			}
+			if roots[call] || seen[call] {
+				continue
+			}
+			seen[call] = true
+			p.Reportf(call.Pos(),
+				"detached context: %s is created from nothing and never "+
+					"connected to the program's root context; derive it from an "+
+					"in-scope context instead (or annotate the line with "+
+					"//rubocop:disable Lint/ContextConnectivity if it is an "+
+					"intentional independent root)",
+				rootCallName(call))
 		}
 	})
 }

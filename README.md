@@ -514,6 +514,10 @@ into it. Two hooks tune the walk:
 - `Redirect` looks *through* an otherwise-opaque call to a chosen
   argument (e.g. `context.WithCancel(parent)` → `parent`).
 
+To trace many values, use `Program.OriginsOfAll`. It traces a value that
+several of them reach once, where one `Origins` call per value traces it
+each time.
+
 ```go
 var MyProgramCop = prog.New(cop.Meta{
     Name:        "Lint/MyRule",
