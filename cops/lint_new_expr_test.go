@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -56,6 +57,7 @@ func TestNewExpr(t *testing.T) {
 		{"unrelated parenthesized selector", `func f() *int { { new := struct{ X int }{1}; _ = (new).X }; v := 42; return &v }`},
 		{"unrelated selector in function", `func other() { new := struct{ X int }{1}; _ = new.X }; func f() *int { v := 42; return &v }`},
 		{"unrelated selector in closure", `var other = func() { new := struct{ X int }{1}; _ = new.X }; func f() *int { v := 42; return &v }`},
+		{"same name in another function", `func other() int { v := 1; v++; return v }; func f() *int { v := 42; return &v }`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -95,6 +97,7 @@ func TestNewExprIgnoresOtherPatterns(t *testing.T) {
 		{"unreachable use", `func f() *int { v := 42; return &v; _ = v; return nil }`},
 		{"second address", `func f() (*int, *int) { v := 42; return &v, &v }`},
 		{"other return use", `func f() (*int, int) { v := 42; return &v, v }`},
+		{"constant use", `func f(a [3]int) (*[3]int, int) { v := a; return &v, len(v) }`},
 		{"capture in result", `func f() (*int, func()) { v := 42; return &v, func() { v++ } }`},
 		{"preceding call", `func f(g func() int) (int, *int) { v := g(); return g(), &v }`},
 		{"following call", `func f(g func() int) (*int, int) { v := g(); return &v, g() }`},
@@ -263,6 +266,77 @@ func BenchmarkNewExprWithoutCandidates(b *testing.B) {
 			pass := &cop.Pass{Cop: check, FileSet: fset, File: file, Info: info, Package: pkg}
 			check.Check(pass)
 		}
+	}
+}
+
+// A candidate's uses all lie in its return statement, so checking its file
+// costs the same in a larger package.
+func TestNewExprIgnoresRestOfPackage(t *testing.T) {
+	allocations := func(otherFiles int) float64 {
+		fset := token.NewFileSet()
+		sources := []string{"package p\nfunc f() *int { v := 42; return &v }\n"}
+		for i := range otherFiles {
+			sources = append(sources, fmt.Sprintf("package p\nfunc g%d(v int) int { return v + v + v + v }\n", i))
+		}
+		var files []*ast.File
+		for i, src := range sources {
+			file, err := parser.ParseFile(fset, fmt.Sprintf("file%d.go", i), src, 0)
+			require.NoError(t, err)
+			files = append(files, file)
+		}
+		info := &types.Info{Types: make(map[ast.Expr]types.TypeAndValue), Defs: make(map[*ast.Ident]types.Object), Uses: make(map[*ast.Ident]types.Object)}
+		pkg, err := (&types.Config{GoVersion: "go1.26"}).Check("p", fset, files, info)
+		require.NoError(t, err)
+		check := NewLintNewExpr()
+		offenses := 0
+		allocs := testing.AllocsPerRun(10, func() {
+			pass := &cop.Pass{Cop: check, FileSet: fset, File: files[0], Info: info, Package: pkg}
+			check.Check(pass)
+			offenses = len(pass.Offenses())
+		})
+		require.Equal(t, 1, offenses)
+		return allocs
+	}
+	// Allocation counts are deterministic; no wall-clock threshold is needed.
+	assert.InDelta(t, allocations(0), allocations(200), 0)
+}
+
+func BenchmarkNewExprCandidates(b *testing.B) {
+	for _, tc := range []struct {
+		name              string
+		files, candidates int
+	}{
+		{"one in each of 100 files", 100, 1},
+		{"1000 in one file", 1, 1000},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			fset := token.NewFileSet()
+			var files []*ast.File
+			for i := range tc.files {
+				var src strings.Builder
+				src.WriteString("package p\n")
+				for j := range tc.candidates {
+					fmt.Fprintf(&src, "func f%d_%d(v int) *int { w := v + v + v + v; return &w }\n", i, j)
+				}
+				file, err := parser.ParseFile(fset, fmt.Sprintf("file%d.go", i), src.String(), 0)
+				require.NoError(b, err)
+				files = append(files, file)
+			}
+			info := &types.Info{Types: make(map[ast.Expr]types.TypeAndValue), Defs: make(map[*ast.Ident]types.Object), Uses: make(map[*ast.Ident]types.Object)}
+			pkg, err := (&types.Config{GoVersion: "go1.26"}).Check("p", fset, files, info)
+			require.NoError(b, err)
+			check := NewLintNewExpr()
+			b.ReportAllocs()
+			for b.Loop() {
+				offenses := 0
+				for _, file := range files {
+					pass := &cop.Pass{Cop: check, FileSet: fset, File: file, Info: info, Package: pkg}
+					check.Check(pass)
+					offenses += len(pass.Offenses())
+				}
+				require.Equal(b, tc.files*tc.candidates, offenses)
+			}
+		})
 	}
 }
 

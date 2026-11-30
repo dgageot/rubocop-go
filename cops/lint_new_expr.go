@@ -23,16 +23,6 @@ func NewLintNewExpr(opts ...cop.FuncOption) *cop.Func {
 			if p.Info == nil || ast.IsGenerated(p.File) {
 				return
 			}
-			var uses map[types.Object]int
-			countUses := func(variable types.Object) int {
-				if uses == nil {
-					uses = make(map[types.Object]int)
-					for _, obj := range p.Info.Uses {
-						uses[obj]++
-					}
-				}
-				return uses[variable]
-			}
 			shadowedNew := false
 			ast.Inspect(p.File, func(n ast.Node) bool {
 				// Partial typing may mistake an implicitly named import for the builtin.
@@ -47,14 +37,15 @@ func NewLintNewExpr(opts ...cop.FuncOption) *cop.Func {
 			if shadowedNew {
 				return
 			}
+			uses := &useCounter{info: p.Info}
 			ast.Inspect(p.File, func(n ast.Node) bool {
 				switch node := n.(type) {
 				case *ast.BlockStmt:
-					checkNewExpr(p, countUses, node.List)
+					checkNewExpr(p, uses, node.List)
 				case *ast.CaseClause:
-					checkNewExpr(p, countUses, node.Body)
+					checkNewExpr(p, uses, node.Body)
 				case *ast.CommClause:
-					checkNewExpr(p, countUses, node.Body)
+					checkNewExpr(p, uses, node.Body)
 				}
 				return true
 			})
@@ -62,7 +53,28 @@ func NewLintNewExpr(opts ...cop.FuncOption) *cop.Func {
 	}, opts...)
 }
 
-func checkNewExpr(p *cop.Pass, countUses func(types.Object) int, stmts []ast.Stmt) {
+// useCounter counts the identifiers under a node that denote one object. One
+// counter serves every candidate of a file.
+type useCounter struct {
+	info   *types.Info
+	object types.Object
+	uses   int
+}
+
+func (c *useCounter) Visit(n ast.Node) ast.Visitor {
+	if id, ok := n.(*ast.Ident); ok && c.info.Uses[id] == c.object {
+		c.uses++
+	}
+	return c
+}
+
+func (c *useCounter) count(root ast.Node, object types.Object) int {
+	c.object, c.uses = object, 0
+	ast.Walk(c, root)
+	return c.uses
+}
+
+func checkNewExpr(p *cop.Pass, uses *useCounter, stmts []ast.Stmt) {
 	if len(stmts) < 2 {
 		return
 	}
@@ -102,7 +114,8 @@ func checkNewExpr(p *cop.Pass, countUses func(types.Object) int, stmts []ast.Stm
 	if !found {
 		return
 	}
-	if countUses(variable) == 1 {
+	// The variable's scope starts after its declaration, so the return holds every use.
+	if uses.count(ret, variable) == 1 {
 		p.Reportf(decl, "use new(expr) instead of declaring %s only to return &%s; keep the initializer unchanged", id.Name, id.Name)
 	}
 }
