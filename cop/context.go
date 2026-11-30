@@ -93,20 +93,38 @@ func WalkFuncWithContextScope(typ *ast.FuncType, body *ast.BlockStmt, outerHasCo
 	if body == nil {
 		return
 	}
-	scope := &contextScope{anonymous: outerHasContext}
+	scope := &contextScope{}
+	if outerHasContext {
+		scope.contexts = 1 // No declaration can shadow a context of unknown name.
+	}
 	scope.signature(typ)
 	ast.Walk(&contextVisitor{scope: scope, visit: visit}, body)
 }
 
 type contextScope struct {
-	parent    *contextScope
-	names     map[string]bool
-	anonymous bool
+	parent *contextScope
+	names  map[string]bool
+	// contexts counts the contexts visible from this scope: the names whose
+	// innermost binding is a context, and the caller's context of unknown name.
+	contexts int
+}
+
+// child returns a scope nested in s. It copies the count, so s must not bind
+// a name while the child is in use.
+func (s *contextScope) child() *contextScope {
+	return &contextScope{parent: s, contexts: s.contexts}
 }
 
 func (s *contextScope) bind(name string, context bool) {
 	if name == "" || name == "_" {
 		return
+	}
+	if was := s.bindsContext(name); was != context {
+		if context {
+			s.contexts++
+		} else {
+			s.contexts--
+		}
 	}
 	if s.names == nil {
 		s.names = make(map[string]bool)
@@ -114,20 +132,18 @@ func (s *contextScope) bind(name string, context bool) {
 	s.names[name] = context
 }
 
-func (s *contextScope) hasContext() bool {
-	seen := make(map[string]bool)
+// bindsContext reports whether the innermost binding of name is a context.
+func (s *contextScope) bindsContext(name string) bool {
 	for ; s != nil; s = s.parent {
-		if s.anonymous {
-			return true
-		}
-		for name, context := range s.names {
-			if !seen[name] && context {
-				return true
-			}
-			seen[name] = true
+		if context, bound := s.names[name]; bound {
+			return context
 		}
 	}
 	return false
+}
+
+func (s *contextScope) hasContext() bool {
+	return s.contexts > 0
 }
 
 func (s *contextScope) signature(typ *ast.FuncType) {
@@ -164,14 +180,10 @@ func (v *contextVisitor) Visit(n ast.Node) ast.Visitor {
 	child := &contextVisitor{node: n, parent: v.node, scope: v.scope, visit: v.visit}
 	switch n := n.(type) {
 	case *ast.FuncLit:
-		child.scope = &contextScope{parent: v.scope}
+		child.scope = v.scope.child()
 		child.scope.signature(n.Type)
 	case *ast.BlockStmt:
-		// Parameters and the function body share a scope for := redeclarations.
-		_, functionBody := v.node.(*ast.FuncLit)
-		if v.node != nil && !functionBody {
-			child.scope = &contextScope{parent: v.scope}
-		}
+		// The loop's scope binds its variables before the body nests in it.
 		if loop, ok := v.node.(*ast.RangeStmt); ok && loop.Tok == token.DEFINE {
 			for _, expr := range []ast.Expr{loop.Key, loop.Value} {
 				if id, ok := expr.(*ast.Ident); ok {
@@ -179,10 +191,15 @@ func (v *contextVisitor) Visit(n ast.Node) ast.Visitor {
 				}
 			}
 		}
+		// Parameters and the function body share a scope for := redeclarations.
+		_, functionBody := v.node.(*ast.FuncLit)
+		if v.node != nil && !functionBody {
+			child.scope = v.scope.child()
+		}
 	case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt, *ast.CommClause:
-		child.scope = &contextScope{parent: v.scope}
+		child.scope = v.scope.child()
 	case *ast.CaseClause:
-		child.scope = &contextScope{parent: v.scope}
+		child.scope = v.scope.child()
 		if sw, ok := v.parent.(*ast.TypeSwitchStmt); ok {
 			if assign, ok := sw.Assign.(*ast.AssignStmt); ok && assign.Tok == token.DEFINE {
 				if id, ok := assign.Lhs[0].(*ast.Ident); ok {

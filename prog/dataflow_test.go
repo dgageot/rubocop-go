@@ -3,8 +3,10 @@ package prog_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/tools/go/ssa"
 
@@ -30,6 +32,15 @@ func write(t *testing.T, path, content string) {
 // findCallArg returns the first argument of the first call to a function
 // whose name matches calleeName, searching every function in the program.
 func findCallArg(p *prog.Program, calleeName string, argIdx int) ssa.Value {
+	if args := findCallArgs(p, calleeName, argIdx); len(args) > 0 {
+		return args[0]
+	}
+	return nil
+}
+
+// findCallArgs is findCallArg for every call to the function.
+func findCallArgs(p *prog.Program, calleeName string, argIdx int) []ssa.Value {
+	var args []ssa.Value
 	for _, fn := range p.AllFunctions() {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
@@ -39,13 +50,32 @@ func findCallArg(p *prog.Program, calleeName string, argIdx int) ssa.Value {
 				}
 				if callee := call.Common().StaticCallee(); callee != nil && callee.Name() == calleeName {
 					if argIdx < len(call.Common().Args) {
-						return call.Common().Args[argIdx]
+						args = append(args, call.Common().Args[argIdx])
 					}
 				}
 			}
 		}
 	}
-	return nil
+	return args
+}
+
+// calls reports whether c is a static call to a function with this name.
+func calls(c *ssa.Call, name string) bool {
+	callee := c.Common().StaticCallee()
+	return callee != nil && callee.Name() == name
+}
+
+// firstOccurrences drops the repeats of a value, keeping the order.
+func firstOccurrences(values []ssa.Value) []ssa.Value {
+	seen := map[ssa.Value]bool{}
+	var out []ssa.Value
+	for _, v := range values {
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // Origins must follow a value backwards across a parameter and a call
@@ -158,4 +188,104 @@ func main() {
 		}
 	}
 	require.True(t, foundConst, "expected the constant 7 via redirect, got %v", origins)
+}
+
+// A batch must find the origins of its values in the order that separate
+// walks find them, whatever the hooks.
+func TestOriginsOfAll_MatchesSeparateWalks(t *testing.T) {
+	p := loadProgram(t, `package main
+
+import "strings"
+
+func produce() string { return "a" }
+
+func both() (string, string) { return "b", "c" }
+
+func forward(x string) string { return x }
+
+func choose(flag bool, a, b string) string {
+	if flag {
+		return a
+	}
+	return b
+}
+
+func sink(v string) { _ = v }
+
+func main() {
+	first := produce()
+	_, second := both()
+	sink(first)
+	sink(forward(first))
+	sink(choose(true, first, second))
+	sink(strings.ToUpper(second))
+	sink(second)
+	sink(forward(choose(false, strings.ToUpper("d"), "e")))
+	sink(first)
+}
+`)
+	values := findCallArgs(p, "sink", 0)
+	require.Len(t, values, 7)
+
+	for name, opts := range map[string]prog.TraceOptions{
+		"no hooks": {},
+		"redirect": {Redirect: func(c *ssa.Call) (ssa.Value, bool) {
+			if calls(c, "ToUpper") {
+				return c.Common().Args[0], true
+			}
+			return nil, false
+		}},
+		"stop": {Stop: func(v ssa.Value) bool {
+			c, ok := v.(*ssa.Call)
+			return ok && calls(c, "choose")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var separate []ssa.Value
+			for _, v := range values {
+				separate = append(separate, p.Origins(v, opts)...)
+			}
+			require.NotEmpty(t, separate)
+			all := p.OriginsOfAll(values, opts)
+			assert.Equal(t, firstOccurrences(separate), firstOccurrences(all))
+			assert.Less(t, len(all), len(separate), "shared origins must not be found again")
+		})
+	}
+}
+
+// A batch must walk a value once, however many of its values reach it.
+func TestOriginsOfAll_WalksEachValueOnce(t *testing.T) {
+	const steps = 50
+	p := loadProgram(t, `package main
+
+import "context"
+
+func sink(ctx context.Context) { _ = ctx }
+
+func main() {
+	ctx := context.Background()
+`+strings.Repeat("\tctx = context.WithoutCancel(ctx)\n\tsink(ctx)\n", steps)+`}
+`)
+	values := findCallArgs(p, "sink", 0)
+	require.Len(t, values, steps)
+
+	walked := map[ssa.Value]int{}
+	origins := p.OriginsOfAll(values, prog.TraceOptions{
+		Stop: func(v ssa.Value) bool {
+			walked[v]++
+			return false
+		},
+		Redirect: func(c *ssa.Call) (ssa.Value, bool) {
+			if calls(c, "WithoutCancel") {
+				return c.Common().Args[0], true
+			}
+			return nil, false
+		},
+	})
+
+	require.Len(t, origins, 1, "every step derives from the same root")
+	assert.Len(t, walked, steps+1)
+	for v, count := range walked {
+		assert.Equal(t, 1, count, "%s was walked again", v)
+	}
 }

@@ -398,18 +398,6 @@ func maxSeverity(offenses []cop.Offense) cop.Severity {
 	return s
 }
 
-func readLine(filename string, lineNum int) (string, error) {
-	data, err := os.ReadFile(filename)
-	if err != nil {
-		return "", err
-	}
-	lines := strings.Split(string(data), "\n")
-	if lineNum < 1 || lineNum > len(lines) {
-		return "", fmt.Errorf("line %d out of range", lineNum)
-	}
-	return lines[lineNum-1], nil
-}
-
 func collectGoFiles(paths []string) ([]string, error) {
 	var files []string
 

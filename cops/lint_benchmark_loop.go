@@ -127,7 +127,7 @@ func checkBenchmarkLoop(p *cop.Pass, typ *ast.FuncType, body *ast.BlockStmt) {
 		}
 		return true
 	})
-	valid := true
+	valid, counterUses := true, 0
 	ast.Inspect(body, func(n ast.Node) bool {
 		if !valid {
 			return false
@@ -171,8 +171,12 @@ func checkBenchmarkLoop(p *cop.Pass, typ *ast.FuncType, body *ast.BlockStmt) {
 			}
 			return false
 		case *ast.Ident:
-			if p.Info.Uses[node] == benchmark {
+			switch p.Info.Uses[node] {
+			case nil:
+			case benchmark:
 				valid = false // An alias or helper could manipulate the timer or b.N.
+			case counter:
+				counterUses++ // The counter is scoped to the loop, which this walk covers.
 			}
 		}
 		return valid
@@ -180,16 +184,8 @@ func checkBenchmarkLoop(p *cop.Pass, typ *ast.FuncType, body *ast.BlockStmt) {
 	if !valid {
 		return
 	}
-	if counter != nil {
-		uses := 0
-		for _, obj := range p.Info.Uses {
-			if obj == counter {
-				uses++
-			}
-		}
-		if uses != 2 { // The condition and increment are the counter's only uses.
-			return
-		}
+	if counter != nil && counterUses != 2 { // The condition and increment are the counter's only uses.
+		return
 	}
 	p.Report(loop, "consider for b.Loop() instead of ResetTimer and a b.N loop; review benchmark measurement effects, setup lifetime, and compiler optimizations rather than applying a mechanical rewrite")
 }

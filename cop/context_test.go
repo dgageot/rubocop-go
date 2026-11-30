@@ -1,9 +1,11 @@
 package cop_test
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -116,6 +118,62 @@ func TestWalkFuncWithContextScopePruning(t *testing.T) {
 		return true
 	})
 	assert.Equal(t, []string{"visible"}, calls)
+}
+
+// Every node asks whether a context is visible, so the answer must not cost
+// more as the bindings in scope accumulate.
+func TestWalkFuncWithContextScopeAllocatesPerNode(t *testing.T) {
+	var src strings.Builder
+	src.WriteString("func f() {\n")
+	for i := range 200 {
+		fmt.Fprintf(&src, "\tv%d := %d\n\t_ = v%d\n", i, i, i)
+	}
+	src.WriteString("}")
+	fn := contextFunction(t, src.String())
+	nodes := 0
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if n != nil {
+			nodes++
+		}
+		return true
+	})
+
+	// Allocation counts are deterministic; no wall-clock threshold is needed.
+	allocs := testing.AllocsPerRun(5, func() {
+		cop.WalkFuncWithContextScope(fn.Type, fn.Body, false, func(ast.Node, bool) bool { return true })
+	})
+	assert.Less(t, allocs, float64(2*nodes))
+}
+
+func BenchmarkWalkFuncWithContextScope(b *testing.B) {
+	for _, tc := range []struct {
+		name              string
+		functions, locals int
+	}{
+		{"200 functions of 10 locals", 200, 10},
+		{"one function of 2000 locals", 1, 2000},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			var src strings.Builder
+			src.WriteString("package p\n")
+			for i := range tc.functions {
+				fmt.Fprintf(&src, "func f%d(ctx context.Context) {\n", i)
+				for j := range tc.locals {
+					fmt.Fprintf(&src, "\tv%d := %d\n\tif v%d > 0 {\n\t\tuse(ctx, v%d)\n\t}\n", j, j, j, j)
+				}
+				src.WriteString("}\n")
+			}
+			file, err := parser.ParseFile(token.NewFileSet(), "context.go", src.String(), parser.SkipObjectResolution)
+			require.NoError(b, err)
+			b.ReportAllocs()
+			for b.Loop() {
+				for _, decl := range file.Decls {
+					fn := decl.(*ast.FuncDecl)
+					cop.WalkFuncWithContextScope(fn.Type, fn.Body, false, func(ast.Node, bool) bool { return true })
+				}
+			}
+		})
+	}
 }
 
 func TestContextSyntacticHelpers(t *testing.T) {

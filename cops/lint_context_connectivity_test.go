@@ -1,6 +1,10 @@
 package cops_test
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -8,6 +12,7 @@ import (
 
 	"github.com/dgageot/rubocop-go/cops"
 	"github.com/dgageot/rubocop-go/coptest"
+	"github.com/dgageot/rubocop-go/prog"
 )
 
 // The root context minted in main, threaded straight into a consumer, is
@@ -318,6 +323,73 @@ func main() {
 	offenses := coptest.RunProgram(t, cops.NewLintContextConnectivity(), files)
 	require.Len(t, offenses, 1)
 	assert.Equal(t, 8, offenses[0].Pos.Line)
+}
+
+// Consumers that share detached roots report each root once, where the first
+// consumer reaches it.
+func TestContextConnectivity_SharedRootsReportedOnceInOrder(t *testing.T) {
+	requireToolchain(t)
+	files := coptest.ProgramFiles{
+		"main.go": `package main
+
+import "context"
+
+func use(ctx context.Context) { _ = ctx }
+
+func pick(flag bool) context.Context {
+	if flag {
+		return context.TODO()
+	}
+	return context.Background()
+}
+
+func late() context.Context { return context.Background() }
+
+func main() {
+	use(pick(true))
+	shared := context.WithoutCancel(pick(false))
+	use(shared)
+	use(late())
+	use(shared)
+}
+`,
+	}
+	offenses := coptest.RunProgram(t, cops.NewLintContextConnectivity(), files)
+	var lines []int
+	for _, o := range offenses {
+		lines = append(lines, o.Pos.Line)
+	}
+	assert.Equal(t, []int{9, 11, 14}, lines)
+}
+
+func BenchmarkContextConnectivity(b *testing.B) {
+	if !coptest.HaveGoToolchain() {
+		b.Skip("go toolchain not available")
+	}
+	for _, size := range []int{64, 512} {
+		b.Run(fmt.Sprintf("call chain of %d", size), func(b *testing.B) {
+			// Every function uses the context that the previous one passes on.
+			var src strings.Builder
+			src.WriteString("package main\n\nimport \"context\"\n\nfunc use(context.Context) {}\n\n")
+			src.WriteString("func main() {\n\tf0(context.Background())\n}\n")
+			for i := range size {
+				fmt.Fprintf(&src, "func f%d(ctx context.Context) {\n\tuse(ctx)\n\tf%d(ctx)\n}\n", i, i+1)
+			}
+			fmt.Fprintf(&src, "func f%d(ctx context.Context) { use(ctx) }\n", size)
+			dir := b.TempDir()
+			require.NoError(b, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.test\n\ngo 1.22\n"), 0o600))
+			require.NoError(b, os.WriteFile(filepath.Join(dir, "main.go"), []byte(src.String()), 0o600))
+			program, err := prog.LoadDir(dir, "./...")
+			require.NoError(b, err)
+			check := cops.NewLintContextConnectivity()
+			b.ReportAllocs()
+			for b.Loop() {
+				pass := &prog.Pass{Cop: check, Program: program}
+				check.Check(pass)
+				require.Empty(b, pass.Offenses())
+			}
+		})
+	}
 }
 
 func requireToolchain(t *testing.T) {

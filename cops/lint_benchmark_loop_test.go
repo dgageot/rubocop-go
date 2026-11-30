@@ -1,6 +1,7 @@
 package cops
 
 import (
+	"fmt"
 	"go/ast"
 	"go/importer"
 	"go/parser"
@@ -82,6 +83,8 @@ func TestBenchmarkLoopExclusions(t *testing.T) {
 		{"already loop", strings.Replace(benchmarkLoopFixture, "range b.N", "b.Loop()", 1)},
 		{"used range counter", strings.Replace(benchmarkLoopFixture, "for range b.N { work() }", "for i := range b.N { _ = i; work() }", 1)},
 		{"used indexed counter", strings.Replace(benchmarkLoopFixture, "for range b.N { work() }", "for i := 0; i < b.N; i++ { _ = i; work() }", 1)},
+		{"indexed counter in selector operand", strings.Replace(benchmarkLoopFixture, "for range b.N { work() }", "for i := 0; i < b.N; i++ { _ = [1]struct{ n int }{}[i].n; work() }", 1)},
+		{"indexed counter in call", strings.Replace(benchmarkLoopFixture, "for range b.N { work() }", "for i := 0; i < b.N; i++ { println(i) }", 1)},
 		{"one based counter", strings.Replace(benchmarkLoopFixture, "for range b.N", "for i := 1; i < b.N; i++", 1)},
 		{"inclusive limit", strings.Replace(benchmarkLoopFixture, "for range b.N", "for i := 0; i <= b.N; i++", 1)},
 		{"stepped counter", strings.Replace(benchmarkLoopFixture, "for range b.N", "for i := 0; i < b.N; i += 2", 1)},
@@ -194,6 +197,55 @@ func BenchmarkOuter(parent *test.B) {
 	})
 	require.Len(t, offenses, 1)
 	assert.Equal(t, "Lint/BenchmarkLoop", offenses[0].CopName)
+}
+
+func BenchmarkBenchmarkLoopCounters(b *testing.B) {
+	for _, tc := range []struct {
+		name              string
+		files, benchmarks int
+		body              string
+	}{
+		{"one in each of 100 files", 100, 1, "work()"},
+		{"100 in one file", 1, 100, "work()"},
+		{"one with a long body", 1, 1, strings.Repeat("work(); ", 1000)},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			fset := token.NewFileSet()
+			var files []*ast.File
+			for i := range tc.files {
+				var src strings.Builder
+				src.WriteString("package p\nimport \"testing\"\n")
+				if i == 0 {
+					src.WriteString("func work() {}\n")
+				}
+				for j := range tc.benchmarks {
+					fmt.Fprintf(&src, "func BenchmarkWork%d_%d(b *testing.B) { b.ResetTimer(); for i := 0; i < b.N; i++ { %s } }\n", i, j, tc.body)
+				}
+				file, err := parser.ParseFile(fset, fmt.Sprintf("file%d_test.go", i), src.String(), 0)
+				require.NoError(b, err)
+				files = append(files, file)
+			}
+			info := &types.Info{
+				Types:      make(map[ast.Expr]types.TypeAndValue),
+				Defs:       make(map[*ast.Ident]types.Object),
+				Uses:       make(map[*ast.Ident]types.Object),
+				Selections: make(map[*ast.SelectorExpr]*types.Selection),
+			}
+			pkg, err := (&types.Config{Importer: importer.Default(), GoVersion: "go1.26"}).Check("p", fset, files, info)
+			require.NoError(b, err)
+			check := newBenchmarkLoopFile()
+			b.ReportAllocs()
+			for b.Loop() {
+				offenses := 0
+				for _, file := range files {
+					pass := &cop.Pass{Cop: check, FileSet: fset, File: file, Info: info, Package: pkg}
+					check.Check(pass)
+					offenses += len(pass.Offenses())
+				}
+				require.Equal(b, tc.files*tc.benchmarks, offenses)
+			}
+		})
+	}
 }
 
 func runBenchmarkLoop(t *testing.T, filename, src string) []cop.Offense {
