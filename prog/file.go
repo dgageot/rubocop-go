@@ -22,7 +22,17 @@ func FromFile(c cop.Cop) *Func {
 				}
 			}
 		}
+		finish(p, c)
 	})
+}
+
+// finish reports what a [cop.Finisher] has to say once it has checked every file.
+func finish(p *Pass, c cop.Cop) {
+	if finisher, ok := c.(cop.Finisher); ok {
+		for _, offense := range finisher.Finish() {
+			p.ReportOffense(offense)
+		}
+	}
 }
 
 // FromFileWithTests runs a file cop on cached, test-inclusive package syntax.
@@ -52,5 +62,6 @@ func FromFileWithTests(c cop.Cop) *Func {
 				}
 			}
 		}
+		finish(p, c)
 	})
 }
