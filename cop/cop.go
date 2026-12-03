@@ -110,6 +110,8 @@ type Pass struct {
 	// moduleRelPath is the path given to SetModuleRelPath, if hasModuleRelPath.
 	moduleRelPath    string
 	hasModuleRelPath bool
+	// modulePath is the import path given to SetModulePath, if any.
+	modulePath string
 }
 
 // TypedFiles returns read-only typed views of this file. The runner supplies
@@ -148,7 +150,7 @@ func (p *Pass) TypedFiles() ([]*Pass, error) {
 	return []*Pass{{
 		Cop: p.Cop, FileSet: p.FileSet, File: p.File,
 		Info: info, Package: pkg, SeverityOverride: p.SeverityOverride,
-		moduleRelPath: p.moduleRelPath, hasModuleRelPath: p.hasModuleRelPath,
+		moduleRelPath: p.moduleRelPath, hasModuleRelPath: p.hasModuleRelPath, modulePath: p.modulePath,
 	}}, nil
 }
 

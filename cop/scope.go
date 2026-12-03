@@ -1,6 +1,10 @@
 package cop
 
-import "strings"
+import (
+	"path"
+	"slices"
+	"strings"
+)
 
 // CheckScope is a predicate over a Pass that decides whether a cop's Check
 // function should run on the file. Returning false skips the file. Use it
@@ -11,7 +15,8 @@ import "strings"
 // And, Or, and Not. Most cops need exactly one of OnlyFile, UnderDir, or
 // InPathSegment; keep custom predicates rare so that scope rules stay
 // declarative and skim-readable. OnlyModuleFile and UnderModuleDir are the
-// counterparts of OnlyFile and UnderDir that are anchored at the module root.
+// counterparts of OnlyFile and UnderDir that are anchored at the module root,
+// and InModulePackage selects whole packages there.
 type CheckScope = func(*Pass) bool
 
 // OnlyFile matches when the file under inspection has the given
@@ -59,6 +64,47 @@ func UnderModuleDir(moduleRelDir string) CheckScope {
 		rel, ok := p.ModuleRelPath()
 		return ok && (dir == "." || strings.HasPrefix(rel, dir+"/"))
 	}
+}
+
+// InModulePackage matches the files of the packages that one of the patterns
+// selects. A pattern is a slash-separated directory, relative to the root of
+// the module, written the way the go command writes them:
+//
+//   - "pkg/api" selects the package in that directory, and none below it;
+//   - "pkg/api/..." selects that package and every package below it;
+//   - "." selects the package at the module root, and "..." every package.
+//
+// Unlike [UnderModuleDir], a pattern without "..." leaves the packages below
+// its directory alone. A file outside a module never matches. See
+// [Pass.ModuleRelPath].
+//
+//	Scope: cop.InModulePackage("pkg/api", "internal/..."),
+func InModulePackage(patterns ...string) CheckScope {
+	var cleaned []string
+	for _, pattern := range patterns {
+		cleaned = append(cleaned, cleanModulePath(pattern))
+	}
+	return func(p *Pass) bool {
+		rel, ok := p.ModuleRelPath()
+		if !ok {
+			return false
+		}
+		dir := path.Dir(rel)
+		return slices.ContainsFunc(cleaned, func(pattern string) bool { return MatchPackage(pattern, dir) })
+	}
+}
+
+// MatchPackage reports whether pattern selects the package in dir. Both are
+// clean, slash-separated and relative to the module root, where "." is the
+// root itself. See [InModulePackage] for the patterns.
+func MatchPackage(pattern, dir string) bool {
+	if pattern == "..." {
+		return true
+	}
+	if base, ok := strings.CutSuffix(pattern, "/..."); ok {
+		return dir == base || strings.HasPrefix(dir, base+"/")
+	}
+	return dir == pattern
 }
 
 // InPathSegment matches when parent appears in the file's path and the
