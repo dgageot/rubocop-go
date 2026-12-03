@@ -182,24 +182,41 @@ func TestLayersLeaveAFileOutsideAModuleAlone(t *testing.T) {
 	assert.Empty(t, coptest.RunNamed(t, layers(t), "pkg/runtime/run.go", importsStore))
 }
 
-func TestLayersLeaveAPackageWithoutALayerAlone(t *testing.T) {
-	assert.Empty(t, check(t, "internal/x/x.go", importsStore), "its imports are not checked")
-	assert.Empty(t, check(t, "pkg/runtime/run.go", "package runtime\n\nimport _ \"example.test/internal/x\"\n"), "importing it is allowed")
+const inNoLayer = "package example.test/internal/x is in no layer: add it to a layer of the model"
+
+func TestLayersReportAPackageInNoLayer(t *testing.T) {
+	offenses := check(t, "internal/x/x.go", importsStore)
+
+	require.Len(t, offenses, 1, "its imports are not checked")
+	assert.Equal(t, inNoLayer, offenses[0].Message)
+	assert.Equal(t, 1, offenses[0].Pos.Line)
+	assert.Equal(t, 9, offenses[0].Pos.Column)
 }
 
-// A run on disk gives the cop every file: those of a nested module, which it
-// leaves alone, and those that no platform builds, which it checks.
-func TestLayersInARun(t *testing.T) {
+func TestLayersAllowTheImportOfAPackageInNoLayer(t *testing.T) {
+	assert.Empty(t, check(t, "pkg/runtime/run.go", "package runtime\n\nimport _ \"example.test/internal/x\"\n"))
+}
+
+// The files of a package are many, and the cop reports the package once: in
+// the first file that it checks. A directory of tests needs no layer.
+func TestLayersReportAPackageInNoLayerOnce(t *testing.T) {
+	got := runInModule(t, map[string]string{
+		"internal/x/a_test.go":     "package x\n",
+		"internal/x/b.go":          "package x\n",
+		"internal/x/c.go":          "package x\n",
+		"internal/tests/t_test.go": "package tests\n",
+	})
+
+	assert.Equal(t, []string{"internal/x/b.go: " + inNoLayer}, got)
+}
+
+// runInModule writes files to a module on disk, runs the layers of model on
+// it, and returns "<file>: <message>" for each offense.
+func runInModule(t *testing.T, files map[string]string) []string {
+	t.Helper()
 	root := t.TempDir()
-	for name, src := range map[string]string{
-		"go.mod":                        "module example.test\n\ngo 1.22\n",
-		"pkg/store/store.go":            "package store\n",
-		"pkg/runtime/run.go":            importsStore,
-		"pkg/runtime/run_nowhere.go":    "//go:build plan9 && windows\n\n" + importsStore,
-		"pkg/runtime/run_test.go":       importsStore,
-		"tools/lint/go.mod":             "module example.test/tools/lint\n\ngo 1.22\n",
-		"tools/lint/pkg/runtime/run.go": importsStore,
-	} {
+	files["go.mod"] = "module example.test\n\ngo 1.22\n"
+	for name, src := range files {
 		path := filepath.Join(root, name)
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 		require.NoError(t, os.WriteFile(path, []byte(src), 0o644))
@@ -213,15 +230,31 @@ func TestLayersInARun(t *testing.T) {
 	require.NoError(t, err)
 
 	var report struct {
-		Offenses []struct{ File string }
+		Offenses []struct{ File, Message string }
 	}
 	require.NoError(t, json.Unmarshal(out.Bytes(), &report))
-	var files []string
+	require.Len(t, report.Offenses, count)
+	var reported []string
 	for _, o := range report.Offenses {
-		files = append(files, filepath.ToSlash(o.File))
+		reported = append(reported, filepath.ToSlash(o.File)+": "+o.Message)
 	}
-	assert.Equal(t, []string{"pkg/runtime/run.go", "pkg/runtime/run_nowhere.go"}, files)
-	assert.Equal(t, 2, count)
+	return reported
+}
+
+// A run on disk gives the cop every file: those of a nested module, which it
+// leaves alone, and those that no platform builds, which it checks.
+func TestLayersInARun(t *testing.T) {
+	got := runInModule(t, map[string]string{
+		"pkg/store/store.go":            "package store\n",
+		"pkg/runtime/run.go":            importsStore,
+		"pkg/runtime/run_nowhere.go":    "//go:build plan9 && windows\n\n" + importsStore,
+		"pkg/runtime/run_test.go":       importsStore,
+		"tools/lint/go.mod":             "module example.test/tools/lint\n\ngo 1.22\n",
+		"tools/lint/pkg/runtime/run.go": importsStore,
+	})
+
+	const forbidden = `: layer "Runtime" must not import layer "Storage" (example.test/pkg/store)`
+	assert.Equal(t, []string{"pkg/runtime/run.go" + forbidden, "pkg/runtime/run_nowhere.go" + forbidden}, got)
 }
 
 func TestNewLayersRejectsAnInvalidModel(t *testing.T) {
