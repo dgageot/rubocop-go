@@ -3,6 +3,7 @@ package arch_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -25,7 +26,7 @@ const module = "example.test"
 func model() arch.Model {
 	return arch.Model{Module: module, Layers: []arch.Layer{
 		{Name: "Commands", Patterns: []string{".", "cmd/..."}, Allows: []string{"Runtime", "Storage", "Types"}},
-		{Name: "Runtime", Patterns: []string{"pkg/runtime/..."}, Allows: []string{"Types"}},
+		{Name: "Runtime", Purpose: " Runs tasks. It must not know where they are stored.\n", Patterns: []string{"pkg/runtime/..."}, Allows: []string{"Types"}},
 		{Name: "Storage", Patterns: []string{"pkg/store", "pkg/runtime/cache/..."}, Allows: []string{"Types"}},
 		{Name: "Types", Patterns: []string{"pkg/runtime/types", "pkg/types/..."}},
 	}}
@@ -33,9 +34,20 @@ func model() arch.Model {
 
 func layers(t *testing.T) *cop.Func {
 	t.Helper()
-	c, err := arch.NewLayers(model())
+	return layersOf(t, model().Layers...)
+}
+
+// layersOf returns the cop that keeps the packages of module in layers.
+func layersOf(t *testing.T, layers ...arch.Layer) *cop.Func {
+	t.Helper()
+	c, err := arch.NewLayers(arch.Model{Module: module, Layers: layers})
 	require.NoError(t, err)
 	return c
+}
+
+// storage is a layer that holds the store, and the packages that patterns select.
+func storage(patterns ...string) arch.Layer {
+	return arch.Layer{Name: "Storage", Patterns: append([]string{"pkg/store"}, patterns...)}
 }
 
 // check runs the layers of model on one file of its module.
@@ -71,8 +83,17 @@ var _ = fmt.Sprint(store.Default)
 	assert.Equal(t, "Architecture/Layers", o.CopName)
 	assert.Equal(t, cop.Error, o.Severity)
 	assert.Equal(t, `layer "Runtime" must not import layer "Storage" (example.test/pkg/store)`, o.Message)
+	assert.Equal(t, "Runtime: Runs tasks. It must not know where they are stored.", o.Reason)
 	assert.Equal(t, 6, o.Pos.Line)
 	assert.Equal(t, 2, o.Pos.Column)
+}
+
+func TestLayersGiveNoReasonWithoutAPurpose(t *testing.T) {
+	offenses := check(t, "pkg/types/ids/ids.go", importsStore)
+
+	require.Len(t, offenses, 1)
+	assert.Equal(t, `layer "Types" must not import layer "Storage" (example.test/pkg/store)`, offenses[0].Message)
+	assert.Empty(t, offenses[0].Reason)
 }
 
 func TestLayersAllowTheirOwnLayerAndTheLayersTheyList(t *testing.T) {
@@ -118,6 +139,27 @@ func TestLayersPreferAPackageOverATreeAndADeeperTreeOverAShallowerOne(t *testing
 	)
 }
 
+func TestLayerOf(t *testing.T) {
+	for dir, want := range map[string]string{
+		".":                       "Commands",
+		"cmd/tool/sub":            "Commands",
+		"pkg/runtime":             "Runtime",
+		"pkg/runtime/types":       "Types",
+		"pkg/runtime/types/codec": "Runtime",
+		"pkg/runtime/cache/lru":   "Storage",
+		"pkg/store":               "Storage",
+	} {
+		layer, ok := model().LayerOf(dir)
+		assert.True(t, ok, dir)
+		assert.Equal(t, want, layer.Name, dir)
+	}
+}
+
+func TestLayerOfAPackageThatNoLayerSelects(t *testing.T) {
+	_, ok := model().LayerOf("pkg/store/sql")
+	assert.False(t, ok, "pkg/store selects that package alone")
+}
+
 func TestLayersHoldTheRootPackage(t *testing.T) {
 	assert.Empty(t, check(t, "main.go", importsStore))
 	assert.Equal(t,
@@ -152,46 +194,160 @@ func TestLayersLeaveAFileOutsideAModuleAlone(t *testing.T) {
 	assert.Empty(t, coptest.RunNamed(t, layers(t), "pkg/runtime/run.go", importsStore))
 }
 
-func TestLayersLeaveAPackageWithoutALayerAlone(t *testing.T) {
-	assert.Empty(t, check(t, "internal/x/x.go", importsStore), "its imports are not checked")
-	assert.Empty(t, check(t, "pkg/runtime/run.go", "package runtime\n\nimport _ \"example.test/internal/x\"\n"), "importing it is allowed")
+const inNoLayer = "package example.test/internal/x is in no layer: add it to a layer of the model"
+
+func TestLayersReportAPackageInNoLayer(t *testing.T) {
+	offenses := check(t, "internal/x/x.go", importsStore)
+
+	require.Len(t, offenses, 1, "its imports are not checked")
+	assert.Equal(t, inNoLayer, offenses[0].Message)
+	assert.Equal(t, 1, offenses[0].Pos.Line)
+	assert.Equal(t, 9, offenses[0].Pos.Column)
+}
+
+func TestLayersAllowTheImportOfAPackageInNoLayer(t *testing.T) {
+	assert.Empty(t, check(t, "pkg/runtime/run.go", "package runtime\n\nimport _ \"example.test/internal/x\"\n"))
+}
+
+// The files of a package are many, and the cop reports the package once: in
+// the first file that it checks. A directory of tests needs no layer.
+func TestLayersReportAPackageInNoLayerOnce(t *testing.T) {
+	newModule(t, map[string]string{
+		"pkg/store/store.go":       "package store\n",
+		"internal/x/a_test.go":     "package x\n",
+		"internal/x/b.go":          "package x\n",
+		"internal/x/c.go":          "package x\n",
+		"internal/tests/t_test.go": "package tests\n",
+	})
+
+	got := run(t, layersOf(t, storage()), ".")
+
+	assert.Equal(t, []string{"internal/x/b.go: " + inNoLayer}, got)
+}
+
+// newModule writes files to a module on disk, and makes its root the working
+// directory.
+func newModule(t *testing.T, files map[string]string) {
+	t.Helper()
+	root := t.TempDir()
+	files["go.mod"] = "module example.test\n\ngo 1.22\n"
+	for name, src := range files {
+		path := filepath.Join(root, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(src), 0o644))
+	}
+	t.Chdir(root)
+}
+
+// run runs c on paths, and returns "<file>: <message>" for each offense.
+func run(t *testing.T, c cop.Cop, paths ...string) []string {
+	t.Helper()
+	var out bytes.Buffer
+	r := runner.New([]cop.Cop{c}, config.DefaultConfig(), nil)
+	r.Reporter = runner.NewJSONReporter(&out)
+	count, err := r.Run(paths)
+	require.NoError(t, err)
+
+	var report struct {
+		Offenses []struct{ File, Message string }
+	}
+	require.NoError(t, json.Unmarshal(out.Bytes(), &report))
+	require.Len(t, report.Offenses, count)
+	var reported []string
+	for _, o := range report.Offenses {
+		reported = append(reported, filepath.ToSlash(o.File)+": "+o.Message)
+	}
+	return reported
 }
 
 // A run on disk gives the cop every file: those of a nested module, which it
 // leaves alone, and those that no platform builds, which it checks.
 func TestLayersInARun(t *testing.T) {
-	root := t.TempDir()
-	for name, src := range map[string]string{
-		"go.mod":                        "module example.test\n\ngo 1.22\n",
+	newModule(t, map[string]string{
 		"pkg/store/store.go":            "package store\n",
 		"pkg/runtime/run.go":            importsStore,
 		"pkg/runtime/run_nowhere.go":    "//go:build plan9 && windows\n\n" + importsStore,
 		"pkg/runtime/run_test.go":       importsStore,
 		"tools/lint/go.mod":             "module example.test/tools/lint\n\ngo 1.22\n",
 		"tools/lint/pkg/runtime/run.go": importsStore,
-	} {
-		path := filepath.Join(root, name)
-		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-		require.NoError(t, os.WriteFile(path, []byte(src), 0o644))
-	}
-	t.Chdir(root)
+	})
 
-	var out bytes.Buffer
-	r := runner.New([]cop.Cop{layers(t)}, config.DefaultConfig(), nil)
-	r.Reporter = runner.NewJSONReporter(&out)
-	count, err := r.Run([]string{"."})
-	require.NoError(t, err)
+	got := run(t, layersOf(t, arch.Layer{Name: "Runtime", Patterns: []string{"pkg/runtime/..."}}, storage()), ".")
 
-	var report struct {
-		Offenses []struct{ File string }
-	}
-	require.NoError(t, json.Unmarshal(out.Bytes(), &report))
-	var files []string
-	for _, o := range report.Offenses {
-		files = append(files, filepath.ToSlash(o.File))
-	}
-	assert.Equal(t, []string{"pkg/runtime/run.go", "pkg/runtime/run_nowhere.go"}, files)
-	assert.Equal(t, 2, count)
+	const forbidden = `: layer "Runtime" must not import layer "Storage" (example.test/pkg/store)`
+	assert.Equal(t, []string{"pkg/runtime/run.go" + forbidden, "pkg/runtime/run_nowhere.go" + forbidden}, got)
+}
+
+// dead is what the cop says, in the go.mod at file, of a pattern of storage
+// that selects no package.
+func dead(file, pattern string) string {
+	return fmt.Sprintf("%s: pattern %q of layer \"Storage\" selects no package: remove it from the model", file, pattern)
+}
+
+// A pattern selects a package when the runner can find a Go file of the
+// module in a directory that the pattern names. A test file is one.
+func TestLayersReportThePatternsThatSelectNoPackage(t *testing.T) {
+	newModule(t, map[string]string{
+		"pkg/store/store.go":        "package store\n",
+		"pkg/tests/e2e/e2e_test.go": "package e2e\n",
+		"docs/index.md":             "# Docs\n",
+		"fixtures/testdata/f.go":    "package f\n",
+		"tools/lint/go.mod":         "module example.test/tools/lint\n\ngo 1.22\n",
+		"tools/lint/cmd/main.go":    "package main\n",
+	})
+
+	got := run(t, layersOf(t, storage(
+		"pkg/tests/...", "pkg", "pkg/gone", "pkg/gone/...", "docs/...", "fixtures/...", "tools/...", "tools/lint/cmd",
+	)), ".")
+
+	assert.Equal(t, []string{
+		dead("go.mod", "pkg"),
+		dead("go.mod", "pkg/gone"),
+		dead("go.mod", "pkg/gone/..."),
+		dead("go.mod", "docs/..."),
+		dead("go.mod", "fixtures/..."),
+		dead("go.mod", "tools/..."),
+		dead("go.mod", "tools/lint/cmd"),
+	}, got)
+}
+
+// The cop looks for the packages on disk. A run on a part of the module, from
+// any directory, reports the patterns that a run on all of it reports.
+func TestLayersJudgeAPatternByTheModuleNotByTheRun(t *testing.T) {
+	newModule(t, map[string]string{
+		"pkg/store/store.go": "package store\n",
+		"pkg/cache/cache.go": "package cache\n",
+	})
+	t.Chdir("pkg")
+
+	got := run(t, layersOf(t, storage("pkg/cache", "pkg/gone")), "store")
+
+	assert.Equal(t, []string{dead("../go.mod", "pkg/gone")}, got)
+}
+
+func TestLayersJudgeEachCopyOfTheModuleInARun(t *testing.T) {
+	newModule(t, map[string]string{
+		"pkg/store/store.go":      "package store\n",
+		"pkg/cache/cache.go":      "package cache\n",
+		"copy/go.mod":             "module example.test\n\ngo 1.22\n",
+		"copy/pkg/store/store.go": "package store\n",
+	})
+
+	got := run(t, layersOf(t, storage("pkg/cache")), ".")
+
+	assert.Equal(t, []string{dead("copy/go.mod", "pkg/cache")}, got)
+}
+
+func TestLayersForgetTheModuleOfAnEarlierRun(t *testing.T) {
+	newModule(t, map[string]string{
+		"pkg/store/store.go": "package store\n",
+		"other/go.mod":       "module other.test\n\ngo 1.22\n",
+		"other/other.go":     "package other\n",
+	})
+	c := layersOf(t, storage("pkg/gone"))
+
+	assert.Equal(t, []string{dead("go.mod", "pkg/gone")}, run(t, c, "."))
+	assert.Empty(t, run(t, c, "other"), "this run checks no file of the module")
 }
 
 func TestNewLayersRejectsAnInvalidModel(t *testing.T) {
@@ -246,7 +402,7 @@ func TestModelDecodesFromJSON(t *testing.T) {
 	}`), &m))
 
 	assert.Equal(t, arch.Model{Module: module, Layers: []arch.Layer{
-		{Name: "Runtime", Patterns: []string{"pkg/runtime/..."}, Allows: []string{"Storage"}},
+		{Name: "Runtime", Purpose: "Runs tasks.", Patterns: []string{"pkg/runtime/..."}, Allows: []string{"Storage"}},
 		{Name: "Storage", Patterns: []string{"pkg/store"}, Allows: []string{}},
 	}}, m)
 	_, err := arch.NewLayers(m)

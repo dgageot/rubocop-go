@@ -88,6 +88,9 @@ func (r *TextReporter) printOffense(o cop.Offense, source *sourceLines) {
 		o.Severity.Color(), o.CopName, resetColor,
 		o.Message,
 	)
+	if o.Reason != "" {
+		writef(r.Out, "    %s\n", o.Reason)
+	}
 
 	// Print source context.
 	if line, ok := source.line(o.Pos.Filename, o.Pos.Line); ok {
@@ -151,6 +154,7 @@ func (r *JSONReporter) Finish(allOffenses []cop.Offense, filesInspected int) {
 		Cop      string `json:"cop"`
 		Severity string `json:"severity"`
 		Message  string `json:"message"`
+		Reason   string `json:"reason,omitempty"`
 		File     string `json:"file"`
 		Line     int    `json:"line"`
 		Column   int    `json:"column"`
@@ -171,6 +175,7 @@ func (r *JSONReporter) Finish(allOffenses []cop.Offense, filesInspected int) {
 			Cop:      o.CopName,
 			Severity: severityName(o.Severity),
 			Message:  o.Message,
+			Reason:   o.Reason,
 			File:     o.Pos.Filename,
 			Line:     o.Pos.Line,
 			Column:   o.Pos.Column,

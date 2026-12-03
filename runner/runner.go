@@ -99,6 +99,9 @@ func (r *Runner) WithSharedProgramLoad() *Runner { r.sharedProgramLoad = true; r
 // offense that a cop reports in a file that its patterns match, also for
 // whole-program cops. Run keeps the offenses that have no filename.
 //
+// After the last file, Run reports what each [cop.Finisher] has to say about
+// the run as a whole. It treats these offenses like the others.
+//
 // With a baseline, Run then drops the offenses that it tolerates, and reports
 // its entries that match no offense. See [Runner.WithBaseline].
 func (r *Runner) Run(paths []string) (int, error) {
@@ -168,6 +171,8 @@ func (r *Runner) run(paths []string, record bool) (int, error) {
 			allOffenses = append(allOffenses, fileOffenses...)
 		}
 	}
+
+	allOffenses = append(allOffenses, known.filter(r.finishCops(fset, exclusions))...)
 
 	// Whole-program cops run once over the loaded program rather than once
 	// per file. They are independent of the file loop above.
@@ -265,6 +270,31 @@ func (r *Runner) runCops(fset *token.FileSet, file *ast.File, info *types.Info, 
 		}
 	}
 	return offenses
+}
+
+// finishCops returns what the cops report once they have checked every file.
+// These offenses get the name and the severity of their cop, and go through
+// the exclusions and the suppression directives, like those of a file.
+func (r *Runner) finishCops(fset *token.FileSet, exclusions *config.Exclusions) []cop.Offense {
+	var offenses []cop.Offense
+	for _, c := range r.Cops {
+		finisher, ok := c.(cop.Finisher)
+		if !ok {
+			continue
+		}
+		severity := c.Severity()
+		if sev, ok := r.Config.SeverityFor(c.Name()); ok {
+			severity = sev
+		}
+		for _, o := range finisher.Finish() {
+			if exclusions.Excludes(c.Name(), o.Pos.Filename) {
+				continue
+			}
+			o.CopName, o.Severity = c.Name(), severity
+			offenses = append(offenses, o)
+		}
+	}
+	return r.filterSuppressed(fset, offenses)
 }
 
 func (r *Runner) parseFiles(fset *token.FileSet, paths []string) ([]*ast.File, []string, bool) {

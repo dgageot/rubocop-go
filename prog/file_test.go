@@ -1,6 +1,7 @@
 package prog_test
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -16,6 +17,61 @@ import (
 	"github.com/dgageot/rubocop-go/cop"
 	"github.com/dgageot/rubocop-go/prog"
 )
+
+// atTheEnd counts the Go files that it checks, and reports the count once it
+// has checked them all. The test main that the go command generates is not
+// one of them.
+func atTheEnd() *cop.Func {
+	files := 0
+	return cop.New(cop.Meta{Name: "Test/AtTheEnd", Severity: cop.Warning},
+		func(*cop.Pass) { files++ },
+		cop.WithScope(func(p *cop.Pass) bool { return filepath.Ext(p.Filename()) == ".go" }),
+		cop.WithFinally(func() []cop.Offense {
+			return []cop.Offense{{Message: fmt.Sprintf("checked %d file(s)", files)}}
+		}))
+}
+
+// loadSourceAndTest loads a package of one source file and one test file.
+func loadSourceAndTest(t *testing.T) *prog.Program {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"go.mod":         "module fixture\n\ngo 1.26\n",
+		"source.go":      "package p\n",
+		"source_test.go": "package p\n",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
+	}
+	program, err := prog.LoadDir(dir, "./...")
+	require.NoError(t, err)
+	return program
+}
+
+func TestFromFileReportsWhatTheCopReportsAtTheEnd(t *testing.T) {
+	t.Parallel()
+	whole := prog.FromFile(atTheEnd())
+	severity := cop.Error
+	pass := &prog.Pass{Cop: whole, Program: loadSourceAndTest(t), SeverityOverride: &severity}
+
+	whole.Check(pass)
+
+	require.Len(t, pass.Offenses(), 1)
+	o := pass.Offenses()[0]
+	assert.Equal(t, "checked 1 file(s)", o.Message)
+	assert.Equal(t, "Test/AtTheEnd", o.CopName)
+	assert.Equal(t, cop.Error, o.Severity)
+}
+
+func TestFromFileWithTestsReportsWhatTheCopReportsAtTheEnd(t *testing.T) {
+	t.Parallel()
+	whole := prog.FromFileWithTests(atTheEnd())
+	pass := &prog.Pass{Cop: whole, Program: loadSourceAndTest(t)}
+
+	whole.Check(pass)
+
+	require.Len(t, pass.Offenses(), 1)
+	assert.Equal(t, "checked 2 file(s)", pass.Offenses()[0].Message)
+}
 
 func TestFromFile(t *testing.T) {
 	t.Parallel()

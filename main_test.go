@@ -290,6 +290,7 @@ func TestRunRejectsInvalidConfigBeforeScanning(t *testing.T) {
 		"cops:\n  Lint/OsExit:\n    exclude: lib/\n",
 		"cops:\n  Custom/Rule:\n    exclude: [[lib/]]\n",
 		"cops:\n  Lint/OsExit:\n    exclude: {lib: true}\n",
+		"cops:\n  Architecture/Layers:\n    model: [layers.yml]\n",
 	} {
 		t.Run(content, func(t *testing.T) {
 			res := runCLI(t, newFixtureWithConfig(t, content), missingPath)
@@ -299,6 +300,74 @@ func TestRunRejectsInvalidConfigBeforeScanning(t *testing.T) {
 			assert.True(t, strings.HasPrefix(res.stderr, "Error: parsing config: "), res.stderr)
 		})
 	}
+}
+
+// layersConfig runs Architecture/Layers alone, on the model in arch/layers.yml.
+const layersConfig = "default_cops: false\ncops:\n  Architecture/Layers:\n    enabled: true\n    model: arch/layers.yml\n"
+
+// newLayersFixture writes a module where the store imports the API, a
+// configuration, and the model that it may name: the store must not know the
+// API.
+func newLayersFixture(t *testing.T, configuration, model string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"go.mod":          "module example.test\n\ngo 1.26\n",
+		"api/api.go":      "package api\n",
+		"store/store.go":  "package store\n\nimport _ \"example.test/api\"\n",
+		"arch/layers.yml": model,
+		configPath:        configuration,
+	} {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	}
+	return dir
+}
+
+const layersModel = `module: example.test
+layers:
+  - name: API
+    patterns: [api]
+    allows: [Store]
+  - name: Store
+    purpose: Keeps data. It must not know who asks for it.
+    patterns: [store]
+`
+
+func TestRunChecksTheLayersOfTheModelThatTheConfigurationNames(t *testing.T) {
+	res := runCLI(t, newLayersFixture(t, layersConfig, layersModel))
+
+	assert.Equal(t, 1, res.code)
+	assert.Equal(t, 1, res.copCount())
+	assert.Equal(t, []string{"store.go:3 E Architecture/Layers"}, res.offenses())
+	assert.Contains(t, res.stdout, `layer "Store" must not import layer "API" (example.test/api)`+"\n    Store: Keeps data. It must not know who asks for it.\n")
+	assert.Empty(t, res.stderr)
+}
+
+func TestRunNeedsAModelToCheckLayers(t *testing.T) {
+	res := runCLI(t, newLayersFixture(t, "cops:\n  Architecture/Layers:\n    enabled: true\n", layersModel))
+
+	assert.Equal(t, 1, res.code)
+	assert.Empty(t, res.stdout)
+	assert.Equal(t, "Error: Architecture/Layers needs a model: name its file in the model key of the entry\n", res.stderr)
+}
+
+func TestRunRejectsAModelThatItCannotTrustBeforeScanning(t *testing.T) {
+	res := runCLI(t, newLayersFixture(t, layersConfig, "module: example.test\nlayers:\n  - name: Store\n    pattern: [store]\n"))
+
+	assert.Equal(t, 1, res.code)
+	assert.Empty(t, res.stdout)
+	assert.True(t, strings.HasPrefix(res.stderr, "Error: arch: invalid model "), res.stderr)
+	assert.Contains(t, res.stderr, "field pattern not found")
+}
+
+func TestRunLeavesAModelAloneUnlessItsCopIsEnabled(t *testing.T) {
+	res := runCLI(t, newLayersFixture(t, "cops:\n  Architecture/Layers:\n    model: missing.yml\n", layersModel))
+
+	assert.Equal(t, 0, res.code, res.stdout)
+	assert.Equal(t, 6, res.copCount(), "the default cops")
+	assert.Empty(t, res.stderr)
 }
 
 func TestRunReportsMissingPath(t *testing.T) {

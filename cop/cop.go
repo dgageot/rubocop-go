@@ -80,9 +80,13 @@ func (s Severity) Color() string {
 
 // Offense represents a single violation found by a cop.
 type Offense struct {
-	Pos      token.Position
-	End      token.Position
-	Message  string
+	Pos     token.Position
+	End     token.Position
+	Message string
+	// Reason says why the rule exists, when the message does not. It is the
+	// same for every offense of the rule and does not identify one: reporters
+	// print it, and a baseline does not match on it.
+	Reason   string
 	CopName  string
 	Severity Severity
 }
@@ -344,6 +348,10 @@ type Func struct {
 	// Run is the check function. It is the production-side equivalent of
 	// the Check method on Cop.
 	Run func(*Pass)
+	// Finally, when non-nil, returns what the cop reports once it has checked
+	// the last file of a run. This is the [Func]-based equivalent of
+	// implementing [Finisher] on a custom struct.
+	Finally func() []Offense
 }
 
 // FuncOption configures a Func created with [New].
@@ -376,6 +384,12 @@ func WithMinStdlibVersion(minimum string) FuncOption {
 // WithTypes opts a Func into type information.
 func WithTypes() FuncOption {
 	return func(f *Func) { f.Types = true }
+}
+
+// WithFinally makes a Func report offenses once it has checked the last file
+// of a run. See [Finisher].
+func WithFinally(finally func() []Offense) FuncOption {
+	return func(f *Func) { f.Finally = finally }
 }
 
 // New is shorthand for a Func.
@@ -422,6 +436,14 @@ func (f *Func) NeedsTypes() bool {
 	return f.Types || f.MinGoVersion != "" || f.MinStdlibVersion != ""
 }
 
+// Finish implements [Finisher]. A nil Finally reports nothing.
+func (f *Func) Finish() []Offense {
+	if f.Finally == nil {
+		return nil
+	}
+	return f.Finally()
+}
+
 // Scoped is an optional interface a Cop can implement to skip the entire
 // file before Check is called. The runner consults InScope first; if it
 // returns false, Check is not invoked and the cop produces no offenses
@@ -440,6 +462,17 @@ type Scoped interface {
 // p.Package on the Pass passed to Check.
 type TypeAware interface {
 	NeedsTypes() bool
+}
+
+// Finisher is an optional interface that a Cop can implement to report what
+// no file shows alone, such as a rule that applies to none of them. The runner
+// calls Finish once per run, after the cop has checked the last file, and
+// reports the offenses it returns under the name and the severity of the cop.
+//
+// Such a cop keeps state from one file to the next. Finish must leave it
+// ready for another run.
+type Finisher interface {
+	Finish() []Offense
 }
 
 // NewOffense creates an offense for a given cop covering the source span of

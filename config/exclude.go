@@ -67,7 +67,7 @@ func (c *Config) Exclusions(workDir string) (*Exclusions, error) {
 // compile validates every exclude list in cop-name order, so the first error
 // does not depend on map iteration order. It returns nil when no list has
 // patterns.
-func (f *excludeFile) compile() (map[string][]pattern, error) {
+func (f *entryKeys) compile() (map[string][]pattern, error) {
 	var cops map[string][]pattern
 	for _, name := range slices.Sorted(maps.Keys(f.Cops)) {
 		for i, raw := range f.Cops[name].Exclude {
