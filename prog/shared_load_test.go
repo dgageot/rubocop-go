@@ -148,13 +148,13 @@ func TestSharedLoadMissingPatterns(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "go.mod"), "module fixture\n\ngo 1.26\n")
-	baseline, baselineErr := prog.LoadDir(dir, "./missing")
-	shared, sharedErr := prog.LoadDirWithTests(dir, "./missing")
-	if baselineErr != nil {
-		require.Error(t, sharedErr)
-		assert.Equal(t, baselineErr.Error(), sharedErr.Error())
+	baseline, errBaseline := prog.LoadDir(dir, "./missing")
+	shared, errShared := prog.LoadDirWithTests(dir, "./missing")
+	if errBaseline != nil {
+		require.Error(t, errShared)
+		assert.Equal(t, errBaseline.Error(), errShared.Error())
 	} else {
-		require.NoError(t, sharedErr)
+		require.NoError(t, errShared)
 		assert.Equal(t, packageViews(baseline.Packages), packageViews(shared.Packages))
 	}
 }
@@ -181,11 +181,11 @@ func TestSharedLoadFallsBackOnTestMainCollision(t *testing.T) {
 	for i, pkg := range shared.SSAPackages {
 		assert.Equal(t, baseline.SSAPackages[i].Pkg.Path(), pkg.Pkg.Path())
 	}
-	_, beforeErr := baseline.PackagesWithTests()
-	_, afterErr := shared.PackagesWithTests()
-	require.Error(t, beforeErr)
-	require.Error(t, afterErr)
-	assert.Equal(t, beforeErr.Error(), afterErr.Error())
+	_, errBefore := baseline.PackagesWithTests()
+	_, errAfter := shared.PackagesWithTests()
+	require.Error(t, errBefore)
+	require.Error(t, errAfter)
+	assert.Equal(t, errBefore.Error(), errAfter.Error())
 }
 
 func TestSharedLoadMixedMissingRoot(t *testing.T) {

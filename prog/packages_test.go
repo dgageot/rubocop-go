@@ -81,14 +81,14 @@ func TestPackagesWithTestsCachesLoadError(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "missing")
 	p := &prog.Program{Fset: token.NewFileSet(), Packages: []*packages.Package{{Dir: dir}}}
-	_, originalErr := p.PackagesWithTests()
-	require.Error(t, originalErr)
+	_, errOriginal := p.PackagesWithTests()
+	require.Error(t, errOriginal)
 
 	require.NoError(t, os.Mkdir(dir, 0o700))
 	write(t, filepath.Join(dir, "go.mod"), "module example.test\n\ngo 1.26\n")
 	write(t, filepath.Join(dir, "source.go"), "package p\n")
-	_, cachedErr := p.PackagesWithTests()
-	assert.Equal(t, originalErr, cachedErr)
+	_, errCached := p.PackagesWithTests()
+	assert.Equal(t, errOriginal, errCached)
 
 	fresh, err := prog.LoadDir(dir, "./...")
 	require.NoError(t, err)

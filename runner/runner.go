@@ -141,10 +141,11 @@ func (r *Runner) run(paths []string, record bool) (int, error) {
 				continue
 			}
 
-			info, pkg := typeCheckWithImporter(fset, dir, parsed, imports.resolve(dir, parsed))
+			typed := typeCheckPackages(fset, dir, parsed, imports.resolve(dir, parsed))
 
 			for i, pf := range parsed {
-				fileOffenses := known.filter(r.runCops(fset, pf, info, pkg, sharedFiles, exclusions))
+				pkg := typed[pf.Name.Name]
+				fileOffenses := known.filter(r.runCops(fset, pf, pkg.info, pkg.types, sharedFiles, exclusions))
 				known.saw(parsedPaths[i])
 				filesInspected++
 				r.Reporter.FileFinished(parsedPaths[i], fileOffenses)
@@ -397,6 +398,30 @@ func packagePattern(path string, recursive bool) string {
 // typeCheck performs type-checking on a set of parsed files from the same directory.
 // It uses a permissive configuration: errors are ignored so that cops can still
 // run on code with unresolved imports.
+// typedPackage is the type information of the files of one package.
+type typedPackage struct {
+	info  *types.Info
+	types *types.Package
+}
+
+// typeCheckPackages type-checks the files of dir one package at a time, and
+// returns the result for each package name. A directory can hold a package,
+// its external tests, and a program that only "go run" builds. The type
+// checker takes one package per call: given them all, it would keep the
+// package of the first file and leave the files of the others without types.
+func typeCheckPackages(fset *token.FileSet, dir string, files []*ast.File, imports types.Importer) map[string]typedPackage {
+	byName := make(map[string][]*ast.File)
+	for _, file := range files {
+		byName[file.Name.Name] = append(byName[file.Name.Name], file)
+	}
+	typed := make(map[string]typedPackage)
+	for name, group := range byName {
+		info, pkg := typeCheckWithImporter(fset, dir, group, imports)
+		typed[name] = typedPackage{info: info, types: pkg}
+	}
+	return typed
+}
+
 func typeCheck(fset *token.FileSet, dir string, files []*ast.File) (*types.Info, *types.Package) {
 	return typeCheckWithImporter(fset, dir, files, resolveImports(dir, files))
 }
