@@ -72,7 +72,7 @@ Run the same self-check from the repository root:
 
 ```sh
 go run . "$PWD"/*.go \
-  "$PWD"/{config,cop,cops,coptest,prog,runner} \
+  "$PWD"/{arch,config,cop,cops,coptest,prog,runner} \
   "$PWD"/examples/{clean,embed}
 ```
 

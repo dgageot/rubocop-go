@@ -32,7 +32,7 @@ jobs:
           # Keep intentional violations out of the self-check. Absolute paths
           # also make every directory unambiguous to the program loader.
           go run . "$PWD"/*.go \
-            "$PWD"/{config,cop,cops,coptest,prog,runner} \
+            "$PWD"/{arch,config,cop,cops,coptest,prog,runner} \
             "$PWD"/examples/{clean,embed} \
             2>&1 | tee "$RUNNER_TEMP/rubocop-go.log"
           if grep -Fq 'whole-program analysis skipped:' "$RUNNER_TEMP/rubocop-go.log"; then
