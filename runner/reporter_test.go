@@ -76,6 +76,21 @@ func TestTextReporter_SourceExcerpts(t *testing.T) {
 	assert.Equal(t, want, ansiColor.ReplaceAllString(buf.String(), ""))
 }
 
+func TestTextReporter_Reason(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "first.go")
+	require.NoError(t, os.WriteFile(path, []byte("package p\nvar alpha = 1\n"), 0o600))
+	explained := offenseAt(path, 2, 5, 10)
+	explained.Reason = "names start with a consonant"
+
+	var buf bytes.Buffer
+	runner.NewTextReporter(&buf).Finish([]cop.Offense{explained}, 1)
+
+	want := "\n\nOffenses:\n\n" +
+		path + ":2:5: W: Lint/Bad: bad\n    names start with a consonant\nvar alpha = 1\n    ^^^^^\n" +
+		"\n1 file(s) inspected, 1 offense(s) detected\n"
+	assert.Equal(t, want, ansiColor.ReplaceAllString(buf.String(), ""))
+}
+
 // removeOnWrite deletes path as soon as text is written.
 type removeOnWrite struct {
 	bytes.Buffer
@@ -138,6 +153,7 @@ func TestJSONReporter(t *testing.T) {
 		Pos:      token.Position{Filename: "x.go", Line: 4, Column: 2},
 		End:      token.Position{Filename: "x.go", Line: 4, Column: 8},
 		Message:  "bad",
+		Reason:   "why",
 		CopName:  "Lint/Bad",
 		Severity: cop.Error,
 	}
@@ -153,6 +169,7 @@ func TestJSONReporter(t *testing.T) {
 			Cop      string `json:"cop"`
 			Severity string `json:"severity"`
 			Message  string `json:"message"`
+			Reason   string `json:"reason"`
 		} `json:"offenses"`
 	}
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &got))
@@ -163,4 +180,13 @@ func TestJSONReporter(t *testing.T) {
 	assert.Equal(t, "Lint/Bad", got.Offenses[0].Cop)
 	assert.Equal(t, "error", got.Offenses[0].Severity)
 	assert.Equal(t, "bad", got.Offenses[0].Message)
+	assert.Equal(t, "why", got.Offenses[0].Reason)
+}
+
+func TestJSONReporter_OmitsAnEmptyReason(t *testing.T) {
+	var buf bytes.Buffer
+
+	runner.NewJSONReporter(&buf).Finish([]cop.Offense{offenseAt("x.go", 4, 2, 8)}, 1)
+
+	assert.NotContains(t, buf.String(), "reason")
 }

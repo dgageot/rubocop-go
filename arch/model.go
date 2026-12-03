@@ -23,6 +23,9 @@ type Model struct {
 // Layer is a group of packages that follow the same import rules.
 type Layer struct {
 	Name string `json:"name"`
+	// Purpose says what the layer is for, and what it must not know. The cop
+	// gives it as the reason of the imports that it forbids to the layer.
+	Purpose string `json:"purpose"`
 	// Patterns select the packages of the layer, as [cop.InModulePackage]
 	// describes them. When the patterns of several layers select a package,
 	// its own directory wins over a tree, and a deeper tree over a shallower

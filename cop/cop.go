@@ -80,9 +80,13 @@ func (s Severity) Color() string {
 
 // Offense represents a single violation found by a cop.
 type Offense struct {
-	Pos      token.Position
-	End      token.Position
-	Message  string
+	Pos     token.Position
+	End     token.Position
+	Message string
+	// Reason says why the rule exists, when the message does not. It is the
+	// same for every offense of the rule and does not identify one: reporters
+	// print it, and a baseline does not match on it.
+	Reason   string
 	CopName  string
 	Severity Severity
 }

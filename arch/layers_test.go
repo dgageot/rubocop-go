@@ -25,7 +25,7 @@ const module = "example.test"
 func model() arch.Model {
 	return arch.Model{Module: module, Layers: []arch.Layer{
 		{Name: "Commands", Patterns: []string{".", "cmd/..."}, Allows: []string{"Runtime", "Storage", "Types"}},
-		{Name: "Runtime", Patterns: []string{"pkg/runtime/..."}, Allows: []string{"Types"}},
+		{Name: "Runtime", Purpose: " Runs tasks. It must not know where they are stored.\n", Patterns: []string{"pkg/runtime/..."}, Allows: []string{"Types"}},
 		{Name: "Storage", Patterns: []string{"pkg/store", "pkg/runtime/cache/..."}, Allows: []string{"Types"}},
 		{Name: "Types", Patterns: []string{"pkg/runtime/types", "pkg/types/..."}},
 	}}
@@ -71,8 +71,17 @@ var _ = fmt.Sprint(store.Default)
 	assert.Equal(t, "Architecture/Layers", o.CopName)
 	assert.Equal(t, cop.Error, o.Severity)
 	assert.Equal(t, `layer "Runtime" must not import layer "Storage" (example.test/pkg/store)`, o.Message)
+	assert.Equal(t, "Runtime: Runs tasks. It must not know where they are stored.", o.Reason)
 	assert.Equal(t, 6, o.Pos.Line)
 	assert.Equal(t, 2, o.Pos.Column)
+}
+
+func TestLayersGiveNoReasonWithoutAPurpose(t *testing.T) {
+	offenses := check(t, "pkg/types/ids/ids.go", importsStore)
+
+	require.Len(t, offenses, 1)
+	assert.Equal(t, `layer "Types" must not import layer "Storage" (example.test/pkg/store)`, offenses[0].Message)
+	assert.Empty(t, offenses[0].Reason)
 }
 
 func TestLayersAllowTheirOwnLayerAndTheLayersTheyList(t *testing.T) {
@@ -267,7 +276,7 @@ func TestModelDecodesFromJSON(t *testing.T) {
 	}`), &m))
 
 	assert.Equal(t, arch.Model{Module: module, Layers: []arch.Layer{
-		{Name: "Runtime", Patterns: []string{"pkg/runtime/..."}, Allows: []string{"Storage"}},
+		{Name: "Runtime", Purpose: "Runs tasks.", Patterns: []string{"pkg/runtime/..."}, Allows: []string{"Storage"}},
 		{Name: "Storage", Patterns: []string{"pkg/store"}, Allows: []string{}},
 	}}, m)
 	_, err := arch.NewLayers(m)

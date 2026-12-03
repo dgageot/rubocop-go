@@ -1,6 +1,7 @@
 package arch
 
 import (
+	"fmt"
 	"go/ast"
 	"path"
 	"slices"
@@ -11,7 +12,8 @@ import (
 
 // NewLayers returns the cop that keeps the packages of model.Module in their
 // layers. It reports each import of a package whose layer the layer of the
-// importing package does not allow.
+// importing package does not allow, with the purpose of that layer as the
+// reason.
 //
 // The cop reads imports alone. It therefore needs no type information, works
 // on code that does not compile, and sees the files of every platform and
@@ -49,7 +51,12 @@ func NewLayers(model Model) (*cop.Func, error) {
 			if !layered || to.Name == from.Name || slices.Contains(from.Allows, to.Name) {
 				return
 			}
-			p.Reportf(imp.Path, "layer %q must not import layer %q (%s)", from.Name, to.Name, imported)
+			offense := cop.NewOffense(p.Cop, p.FileSet, imp.Path,
+				fmt.Sprintf("layer %q must not import layer %q (%s)", from.Name, to.Name, imported))
+			if purpose := strings.TrimSpace(from.Purpose); purpose != "" {
+				offense.Reason = from.Name + ": " + purpose
+			}
+			p.ReportOffense(offense)
 		})
 	}, cop.WithScope(func(p *cop.Pass) bool {
 		module, ok := p.ModulePath()

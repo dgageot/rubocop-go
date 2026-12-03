@@ -143,6 +143,23 @@ func TestBaselineToleratesAsManyOffensesAsItLists(t *testing.T) {
 	assert.Equal(t, []string{runner.StaleBaselineEntry + " W a.go:0"}, findings(t, root, run(t, everyFunc(), ".").offenses))
 }
 
+func TestBaselineMatchesAnOffenseWhateverItsReason(t *testing.T) {
+	root := baselineModule(t)
+	explained := func(reason string) *runner.Runner {
+		c := cop.New(cop.Meta{Name: "Test/Package"}, func(p *cop.Pass) {
+			offense := cop.NewOffense(p.Cop, p.FileSet, p.File.Name, "a package")
+			offense.Reason = reason
+			p.ReportOffense(offense)
+		})
+		return runner.New([]cop.Cop{c}, config.DefaultConfig(), io.Discard).WithBaseline("baseline.yml")
+	}
+
+	updateBaseline(t, explained("as first explained"), ".")
+	assert.Equal(t, "Test/Package:\n  a.go:\n    - a package\n  sub/b.go:\n    - a package\n", baselineEntries(t, filepath.Join(root, "baseline.yml")))
+
+	assert.Empty(t, run(t, explained("as explained since"), ".").offenses)
+}
+
 func TestBaselineKeepsTheEntriesThatARunCannotMatch(t *testing.T) {
 	root := baselineModule(t)
 	updateBaseline(t, withBaseline(), ".")
