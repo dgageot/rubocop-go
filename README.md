@@ -54,6 +54,15 @@ so they can answer inter-procedural, cross-package questions:
 |-----|-------------|
 | `Lint/ContextConnectivity` | Proves every `context.Context` derives from the program's root context |
 
+### Architecture cop
+
+| Cop | Description |
+|-----|-------------|
+| `Architecture/Layers` | Keeps the packages of a module in the layers of a model |
+
+The CLI runs it only when `.rubocop-go.yml` enables it and names its model. See
+[checking the layers of a module](#checking-the-layers-of-a-module).
+
 ## Usage
 
 ```sh
@@ -95,6 +104,9 @@ keys:
   severity. The CLI ignores other values.
 - `exclude`: a list of path patterns. The cop does not report offenses in the
   files that match. See [excluding paths](#excluding-paths).
+- `model`: the file that holds the model of `Architecture/Layers`. The other
+  cops ignore it. See
+  [checking the layers of a module](#checking-the-layers-of-a-module).
 
 ```yaml
 cops:
@@ -242,6 +254,162 @@ exempt all `package main` files. Earlier versions ignored an `exclude` key. A
 configuration file that contains one now applies its patterns, and an invalid
 pattern stops the CLI.
 
+## Checking the layers of a module
+
+`Architecture/Layers` keeps the packages of a module in their layers. A model
+names the layers, the packages that each layer holds, and the layers that each
+layer may import. The cop reports the imports that the model does not allow.
+
+```yaml
+# architecture.yml
+module: example.com/project
+layers:
+  - name: Commands
+    purpose: The programs that users run. They hold no logic of their own.
+    patterns: [cmd/...]
+    allows: [Runtime, Storage]
+  - name: Runtime
+    purpose: Runs tasks. It must not know where they are stored.
+    patterns: [pkg/runtime/...]
+  - name: Storage
+    patterns: [pkg/store, pkg/runtime/cache/...]
+```
+
+The cop is not a default cop, and it needs a model. Enable it and name the
+model in `.rubocop-go.yml`:
+
+```yaml
+cops:
+  Architecture/Layers:
+    enabled: true
+    model: architecture.yml
+```
+
+A relative `model` path starts at the directory of `.rubocop-go.yml`. The file
+is YAML, or JSON when its name ends in `.json`. Both formats use the same keys.
+A `model` without `enabled: true` has no effect.
+
+The CLI exits with status 1, before it inspects files, when:
+
+- the entry has `enabled: true` and no `model`;
+- it cannot read the file;
+- the file has a key that the cop does not know, so that a misspelled key
+  cannot drop a rule;
+- the model is invalid.
+
+### The model
+
+| Key | Meaning |
+| --- | --- |
+| `module` | The import path of the module that the layers describe. The cop checks the files of this module only |
+| `layers` | The layers. Their order has no meaning |
+| `name` | The name of the layer. Each layer has its own |
+| `purpose` | What the layer is for, and what it must not know. The cop gives it as the reason of the imports that it forbids to the layer |
+| `patterns` | The packages of the layer |
+| `allows` | The other layers that the layer may import |
+
+`module`, `layers` and the `name` of each layer are required.
+
+A layer may always import itself. It may import no other layer than the ones
+that it allows. The rule is not transitive: a layer that allows `Runtime` does
+not get the layers that `Runtime` allows.
+
+A pattern is a directory, relative to the root of the module and written the
+way the `go` command writes it:
+
+| Pattern | Selects |
+| --- | --- |
+| `pkg/api` | The package in that directory, and none below it |
+| `pkg/api/...` | That package and every package below it |
+| `.` | The package at the root of the module |
+| `...` | Every package of the module |
+
+When the patterns of several layers select a package, the directory of the
+package wins over a tree, and a deeper tree wins over a shallower one. In the
+model above, `pkg/runtime/cache` and the packages below it are in `Storage`,
+and the other packages below `pkg/runtime` are in `Runtime`. A layer with the
+pattern `...` holds every package that no other pattern selects.
+
+A model is invalid when:
+
+- it names no module or no layer;
+- a layer has no name, or the name of another layer;
+- a pattern appears twice, or is not a clean path of the forms above: no
+  `./`, no trailing `/`, no `..` and no wildcard;
+- a layer allows itself, an unknown layer, or the same layer twice.
+
+### What the cop reports
+
+The cop reports an import of a layer that the layer of the importing package
+does not allow. It gives the purpose of that layer as the reason:
+
+```text
+pkg/runtime/run.go:6:2: E: Architecture/Layers: layer "Runtime" must not import layer "Storage" (example.com/project/pkg/store)
+    Runtime: Runs tasks. It must not know where they are stored.
+```
+
+A package that no layer selects escapes the rules: the cop cannot check its
+imports, and every layer may import it. The cop reports such a package once,
+in the first of its files that is not a test:
+
+```text
+internal/x/x.go:1:9: E: Architecture/Layers: package example.com/project/internal/x is in no layer: add it to a layer of the model
+```
+
+A pattern that selects no package does nothing, and often names a package that
+has moved. The cop reports it once the run has checked its last file, against
+the `go.mod` of the module:
+
+```text
+go.mod:0:0: E: Architecture/Layers: pattern "pkg/runtime/cache/..." of layer "Storage" selects no package: remove it from the model
+```
+
+A pattern selects a package when a directory that it names holds a Go file. A
+test file is one. The cop looks for that file on disk, where the runner finds
+files: not in a nested module, and not below a directory named `vendor` or
+`testdata`, or whose name starts with a dot. A run on a part of the module
+therefore reports the same patterns as a run on all of it.
+
+The cop leaves alone:
+
+- test files, which may import any layer, and the directories that hold only
+  test files;
+- the files of every other module, also of a module nested in this one;
+- the imports of other modules and of the standard library.
+
+The cop reads imports only. It needs no type information, it works on code
+that does not compile, and it checks the files of every platform and build
+tag.
+
+`severity`, `exclude` and `//rubocop:disable Architecture/Layers` comments work
+as they do for the other cops.
+
+### In an embedded runner
+
+`arch.NewLayers` returns the cop for a model. `arch.LoadModel` reads a model
+from a file. A program can also build an `arch.Model` value.
+
+```go
+model, err := arch.LoadModel("architecture.yml")
+if err != nil {
+    return err
+}
+layers, err := arch.NewLayers(model)
+if err != nil {
+    return err
+}
+r := runner.New(append(mine, layers), cfg, os.Stdout)
+```
+
+`Config.ModelFile(arch.LayersName)` returns the file that a configuration
+names in its `model` key. As for `exclude` lists, only `config.Load` reads that
+key. `Model.LayerOf(dir)` returns the layer that holds the package in a
+directory of the module.
+
+To adopt the cop in a module that already breaks its model, record the
+existing offenses in a
+[baseline](#tolerating-known-offenses-with-a-baseline).
+
 ## Writing a custom cop
 
 There are two ways to ship a cop, depending on whether you want to use
@@ -341,6 +509,54 @@ keeps its exclusions. Changes to its `Cops` map do not add or remove them.
 compile. Use field names in `Config` literals. `CopConfig` keeps its two
 fields. Its positional literals, `==` comparisons, and map keys work as before.
 
+### Tolerating known offenses with a baseline
+
+A baseline lets a cop guard a code base before its existing offenses are
+fixed. It is a YAML file that records these offenses. A run tolerates them and
+reports every other one. The bundled CLI does not read a baseline.
+
+```go
+r := runner.New(mine, cfg, os.Stdout).WithBaseline("rubocop-baseline.yml")
+
+// Once: record the offenses that exist today.
+count, err := r.UpdateBaseline([]string{"."})
+
+// In CI: report the others.
+count, err = r.Run([]string{"."})
+```
+
+`UpdateBaseline` replaces the file with the offenses that its run finds:
+
+```yaml
+# Offenses that predate the cops reporting them. A run tolerates each offense
+# listed here, on any line of its file, and reports every other one. It also
+# reports an entry that matches no offense: fix an offense, delete its entry.
+Architecture/Layers:
+  internal/x/x.go:
+    - 'package example.com/project/internal/x is in no layer: add it to a layer of the model'
+  pkg/runtime/run.go:
+    - layer "Runtime" must not import layer "Storage" (example.com/project/pkg/store)
+```
+
+- An entry names a cop, a file and a message. It tolerates one offense of that
+  cop with that message in that file, on any line. Code that moves in its file
+  keeps its entry. Two offenses with the same message need two entries.
+- Files are relative to the directory of the baseline. A baseline never
+  tolerates an offense without a filename, or in a file outside that
+  directory. `UpdateBaseline` reports these offenses and returns their count.
+- A relative baseline path starts at the working directory when the run
+  starts. A baseline that does not exist tolerates nothing.
+- `Run` reports an entry that tolerated nothing as a `Baseline/StaleEntry`
+  warning, so that a baseline only shrinks. It does so for the entries that
+  the run could have matched: those of a cop that ran, in a file that the run
+  inspected or that no longer exists. A run on a part of the code leaves the
+  other entries alone.
+- A run inspects Go files only. An entry in another file, such as the `go.mod`
+  of a pattern that `Architecture/Layers` reports, is never stale while that
+  file exists. Remove such an entry by hand.
+- `UpdateBaseline` keeps no entry of the previous file. Give it the paths and
+  the cops of the runs that read the baseline.
+
 ### Selecting execution modes
 
 Keep file and whole-program cops in explicitly typed lists. Program cops share
@@ -425,6 +641,7 @@ The bundled scope helpers are:
 | `cop.UnderDir("pkg/tui")` | every file under a directory with this path, at any depth |
 | `cop.OnlyModuleFile("main.go")` | the file at this path from the module root |
 | `cop.UnderModuleDir("pkg/tui")` | every file under this directory of the module |
+| `cop.InModulePackage("pkg/api", "internal/...")` | the files of the packages of the module that a pattern selects |
 | `cop.InPathSegment("pkg/config", pred)` | files whose path contains `parent/<seg>/...` and `pred(seg)` is true |
 | `cop.NotBlackBoxTest()` | files whose package is not `<dir>_test` |
 | `cop.And(a, b)` / `cop.Or(a, b)` / `cop.Not(a)` | logical composition |
@@ -440,6 +657,14 @@ is the same wherever the runner starts and however its paths are spelled. A
 file of a nested module is relative to that module, and a file outside a
 module never matches. `Pass.ModuleRelPath` returns the same path inside a
 check.
+
+`InModulePackage` takes the package patterns of the `go` command, from the
+module root: `pkg/api` selects that package and none below it, `pkg/api/...`
+also selects the packages below it, `.` selects the root package and `...`
+every package. `cop.MatchPackage` applies one pattern to a directory.
+`Pass.ModulePath` and `Pass.PackagePath` return the import paths of the module
+and of the package that hold the file. In a test, `coptest.RunInModule` runs a
+cop on a file of a module with a given import path.
 
 ### Plugged into the bundled CLI
 
@@ -488,6 +713,58 @@ For language-dependent recommendations, use `cop.WithMinGoVersion("go1.26")`;
 for standard-library APIs, use `cop.WithMinStdlibVersion("go1.27")`. The checks
 use target module/file requirements, not the linter toolchain; older or unknown
 targets are skipped. Both guards are independent of `cop.WithScope`.
+
+### Reporting once every file is checked
+
+No file alone breaks some rules: a flag that nothing reads, a pattern that
+matches nothing. A file cop can keep state from one file to the next, and
+report when the run has checked its last file. Give `cop.WithFinally` the
+function that returns these offenses:
+
+```go
+func NewLintUnusedFlag() *cop.Func {
+    declared := map[string]token.Position{} // Where each flag is declared.
+    read := map[string]bool{}
+    return cop.New(cop.Meta{
+        Name:        "Lint/UnusedFlag",
+        Description: "Every feature flag must be read somewhere",
+        Severity:    cop.Warning,
+    }, func(p *cop.Pass) {
+        // Fill declared and read from p.File.
+    }, cop.WithFinally(func() []cop.Offense {
+        var offenses []cop.Offense
+        for name, pos := range declared {
+            if !read[name] {
+                offenses = append(offenses, cop.Offense{
+                    Pos: pos, End: pos,
+                    Message: "flag " + name + " is never read",
+                })
+            }
+        }
+        clear(declared)
+        clear(read)
+        return offenses
+    }))
+}
+```
+
+(Or, for a hand-rolled struct, implement the `cop.Finisher` interface with a
+`Finish() []cop.Offense` method.)
+
+The runner calls the function once per run, after the last file. It gives the
+offenses the name and the severity of the cop. Severity overrides, `exclude`
+lists, `//rubocop:disable` comments and a baseline apply to them. The function
+must leave the cop ready for another run. Build such a cop in a constructor,
+so that each runner has its own state.
+
+The cop sees the files of the run only. A run on a part of the code can make
+a rule about something missing misfire, unless the cop looks for it on disk,
+as `Architecture/Layers` does for its patterns.
+
+An offense can name any file in `Pos.Filename`, such as the `go.mod` of
+`Architecture/Layers`. `prog.FromFile` and `prog.FromFileWithTests` report
+these offenses after the files of the program. The `coptest` helpers for file
+cops check one file and do not call the function: call `Finish` in the test.
 
 ### Whole-program, inter-procedural cops
 
@@ -561,15 +838,18 @@ helpers for the recurring shapes:
   `Pass.StructType(name)`, `Pass.FirstMethodCall(name)`,
   `Pass.PointerReceiverMethods(name)` / `Pass.ValueReceiverMethods(name)`.
 - **Path scope** — `Pass.FileMatches`, `FileUnder`, `PathSegment`,
-  `ModuleRelPath`, `IsTestFile`, `IsBlackBoxTest` (plus the
-  `cop.OnlyFile`/`UnderDir`/... scope helpers above).
+  `ModuleRelPath`, `ModulePath`, `PackagePath`, `IsTestFile`,
+  `IsBlackBoxTest` (plus the `cop.OnlyFile`/`UnderDir`/... scope helpers
+  above).
 - **Cross-file** — `Pass.ParseSibling(rel)` to read a sibling file,
   `Pass.ParseDir(rel, opts)` to scan a directory.
 - **Diagnostics** — `Pass.Report(node, message)`,
   `Pass.Reportf(node, fmt, ...)`, `Pass.ReportAt(pos, end, message)`,
   `Pass.ReportAtf(pos, end, fmt, ...)`,
   `Pass.ReportMissing(anchor, fmt, names)` for the recurring "X is
-  missing entries for: a, b, c" pattern.
+  missing entries for: a, b, c" pattern. `Pass.ReportOffense(o)` reports an
+  offense built with `cop.NewOffense`, for instance to set its `Reason`: why
+  the rule exists, which the reporters print with the message.
 - **Match helpers** — `cop.IsCallTo`, `cop.CallTo` (returns the matched
   name), `IsSelector`, `MatchSelector`, `Receiver`, `FieldNames`,
   `ImportPath`, `IsNullaryFunc` / `IsNullarySig`.
