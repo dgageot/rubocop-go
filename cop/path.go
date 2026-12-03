@@ -5,6 +5,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/mod/modfile"
 )
 
 // FileMatches reports whether the file under inspection has the given
@@ -74,7 +76,8 @@ func (p *Pass) ModuleRelPath() (string, bool) {
 	if p.hasModuleRelPath {
 		return p.moduleRelPath, true
 	}
-	return relToModule(p.Filename())
+	_, rel, ok := moduleOf(p.Filename())
+	return rel, ok
 }
 
 // SetModuleRelPath states the module-relative path of a file that is not on
@@ -85,31 +88,90 @@ func (p *Pass) SetModuleRelPath(rel string) {
 	p.hasModuleRelPath = true
 }
 
+// ModulePath returns the import path of the module that holds the file under
+// inspection, as the go.mod at the root of that module declares it. The second
+// result is false when the file is in no module, or in one whose go.mod names
+// none.
+//
+// A rule about the packages of one module compares this path, so that it
+// leaves the files of a nested or neighboring module alone.
+//
+// A file whose path was stated with [Pass.SetModuleRelPath] is in the module
+// stated with [Pass.SetModulePath], and in none without it. Otherwise the
+// lookup reads the file system on each call, like [Pass.ModuleRelPath].
+//
+//	module, ok := p.ModulePath() // "example.com/project", true
+func (p *Pass) ModulePath() (string, bool) {
+	if p.modulePath != "" {
+		return p.modulePath, true
+	}
+	if p.hasModuleRelPath {
+		return "", false
+	}
+	root, _, ok := moduleOf(p.Filename())
+	if !ok {
+		return "", false
+	}
+	data, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return "", false
+	}
+	module := modfile.ModulePath(data)
+	return module, module != ""
+}
+
+// SetModulePath states the module of a file that is not on disk, such as the
+// synthetic source of a test. Set it before publishing the pass. See
+// [Pass.ModulePath].
+func (p *Pass) SetModulePath(module string) {
+	p.modulePath = module
+}
+
+// PackagePath returns the import path of the package that the file under
+// inspection belongs to: the path of its module, then its directory in that
+// module. The second result is false when the file is in no module.
+//
+// The path names the directory. It is therefore the same for the files of an
+// external test package as for the package they test.
+//
+//	pkg, ok := p.PackagePath() // "example.com/project/pkg/runtime", true
+func (p *Pass) PackagePath() (string, bool) {
+	module, ok := p.ModulePath()
+	if !ok {
+		return "", false
+	}
+	rel, ok := p.ModuleRelPath()
+	if !ok {
+		return "", false
+	}
+	return path.Join(module, path.Dir(rel)), true
+}
+
 func cleanModulePath(rel string) string {
 	return path.Clean(filepath.ToSlash(rel))
 }
 
-// relToModule returns filename relative to the nearest directory, at or above
-// it, that holds a go.mod.
-func relToModule(filename string) (string, bool) {
+// moduleOf returns the nearest directory, at or above filename, that holds a
+// go.mod, and the slash-separated path of filename relative to it.
+func moduleOf(filename string) (root, rel string, ok bool) {
 	if filename == "" {
-		return "", false
+		return "", "", false
 	}
 	abs, err := filepath.Abs(filename)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
 	for dir := filepath.Dir(abs); ; {
 		if info, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil && info.Mode().IsRegular() {
 			rel, err := filepath.Rel(dir, abs)
 			if err != nil {
-				return "", false
+				return "", "", false
 			}
-			return filepath.ToSlash(rel), true
+			return dir, filepath.ToSlash(rel), true
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", false
+			return "", "", false
 		}
 		dir = parent
 	}

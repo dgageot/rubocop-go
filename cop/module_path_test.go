@@ -89,6 +89,64 @@ func TestSetModuleRelPath(t *testing.T) {
 	assert.Equal(t, "pkg/tui/view.go", got)
 }
 
+func TestModulePathAndPackagePath(t *testing.T) {
+	root, loose := t.TempDir(), t.TempDir()
+	for dir, mod := range map[string]string{
+		root:                                 "module example.test\n",
+		filepath.Join(root, "tools", "lint"): "module example.test/tools/lint\n\ngo 1.22\n",
+		filepath.Join(root, "unnamed"):       "go 1.22\n",
+	} {
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte(mod), 0o644))
+	}
+
+	for _, tc := range []struct {
+		name, filename, module, pkg string
+	}{
+		{"module root", filepath.Join(root, "main.go"), "example.test", "example.test"},
+		{"subdirectory", filepath.Join(root, "pkg", "tui", "view.go"), "example.test", "example.test/pkg/tui"},
+		{"nested module", filepath.Join(root, "tools", "lint", "cmd", "main.go"), "example.test/tools/lint", "example.test/tools/lint/cmd"},
+		{"go.mod that names no module", filepath.Join(root, "unnamed", "main.go"), "", ""},
+		{"outside a module", filepath.Join(loose, "main.go"), "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := passNamed(t, tc.filename)
+
+			module, ok := p.ModulePath()
+			assert.Equal(t, tc.module, module)
+			assert.Equal(t, tc.module != "", ok)
+
+			pkg, ok := p.PackagePath()
+			assert.Equal(t, tc.pkg, pkg)
+			assert.Equal(t, tc.pkg != "", ok)
+		})
+	}
+}
+
+func TestSetModulePath(t *testing.T) {
+	p := passNamed(t, filepath.Join(t.TempDir(), "elsewhere.go"))
+	p.SetModuleRelPath("pkg/tui/view.go")
+
+	_, ok := p.ModulePath()
+	assert.False(t, ok, "a file with a stated path is in no module until one is stated")
+	_, ok = p.PackagePath()
+	assert.False(t, ok)
+
+	p.SetModulePath("example.test")
+	views, err := p.TypedFiles()
+	require.NoError(t, err)
+	require.Len(t, views, 1)
+	for _, view := range []*cop.Pass{p, views[0]} {
+		module, ok := view.ModulePath()
+		assert.True(t, ok)
+		assert.Equal(t, "example.test", module)
+
+		pkg, ok := view.PackagePath()
+		assert.True(t, ok)
+		assert.Equal(t, "example.test/pkg/tui", pkg)
+	}
+}
+
 func TestModuleScopes(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "pkg", "tui", "view.go")
 
@@ -120,6 +178,19 @@ func TestModuleScopes(t *testing.T) {
 		{"unanchored file matches deeper", cop.OnlyFile("main.go"), "cmd/main.go", true},
 		{"file outside a module", cop.OnlyModuleFile("pkg/tui/view.go"), outside, false},
 		{"whole module is not a file", cop.OnlyModuleFile("."), "main.go", false},
+		{"package", cop.InModulePackage("pkg/tui"), "pkg/tui/view.go", true},
+		{"package, not below it", cop.InModulePackage("pkg/tui"), "pkg/tui/sub/view.go", false},
+		{"package tree, its root", cop.InModulePackage("pkg/tui/..."), "pkg/tui/view.go", true},
+		{"package tree, below it", cop.InModulePackage("pkg/tui/..."), "pkg/tui/sub/view.go", true},
+		{"package tree, directory name prefix", cop.InModulePackage("pkg/tui/..."), "pkg/tuiextra/view.go", false},
+		{"root package", cop.InModulePackage("."), "main.go", true},
+		{"root package, not below it", cop.InModulePackage("."), "pkg/tui/view.go", false},
+		{"every package", cop.InModulePackage("..."), "pkg/tui/view.go", true},
+		{"every package, go command spelling", cop.InModulePackage("./..."), "main.go", true},
+		{"package, unclean pattern", cop.InModulePackage("./pkg/tui/"), "pkg/tui/view.go", true},
+		{"one of several packages", cop.InModulePackage("cmd", "pkg/tui"), "pkg/tui/view.go", true},
+		{"no pattern", cop.InModulePackage(), "pkg/tui/view.go", false},
+		{"package outside a module", cop.InModulePackage("..."), outside, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ran := false

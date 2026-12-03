@@ -39,6 +39,14 @@ func Run(t *testing.T, c cop.Cop, src string) []cop.Offense {
 // offenses when InScope reports false, mirroring the production runner.
 func RunNamed(t *testing.T, c cop.Cop, filename, src string) []cop.Offense {
 	t.Helper()
+	return RunInModule(t, c, "", filename, src)
+}
+
+// RunInModule is like RunNamed for a file of the module with the given import
+// path, as [cop.Pass.ModulePath] and [cop.Pass.PackagePath] report it. An
+// empty module leaves the file in no module.
+func RunInModule(t *testing.T, c cop.Cop, module, filename, src string) []cop.Offense {
+	t.Helper()
 
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, filename, src, parser.ParseComments)
@@ -50,6 +58,7 @@ func RunNamed(t *testing.T, c cop.Cop, filename, src string) []cop.Offense {
 	if !filepath.IsAbs(filename) {
 		p.SetModuleRelPath(filename)
 	}
+	p.SetModulePath(module)
 	if s, ok := c.(cop.Scoped); ok && !s.InScope(p) {
 		return nil
 	}

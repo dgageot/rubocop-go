@@ -40,6 +40,8 @@ type Runner struct {
 	// needsTypes is true when at least one cop requests type information.
 	needsTypes        bool
 	sharedProgramLoad bool
+	// baselinePath is the file given to WithBaseline, if any.
+	baselinePath string
 }
 
 // New creates a Runner with the given cops filtered by config. The default
@@ -96,8 +98,21 @@ func (r *Runner) WithSharedProgramLoad() *Runner { r.sharedProgramLoad = true; r
 // input of type checking and program loading for all cops. Run also drops each
 // offense that a cop reports in a file that its patterns match, also for
 // whole-program cops. Run keeps the offenses that have no filename.
+//
+// With a baseline, Run then drops the offenses that it tolerates, and reports
+// its entries that match no offense. See [Runner.WithBaseline].
 func (r *Runner) Run(paths []string) (int, error) {
+	return r.run(paths, false)
+}
+
+// run inspects paths. When record is true, it writes the offenses it finds to
+// the baseline instead of matching them against it.
+func (r *Runner) run(paths []string, record bool) (int, error) {
 	exclusions, err := r.exclusions()
+	if err != nil {
+		return 0, err
+	}
+	known, err := r.loadBaseline(record)
 	if err != nil {
 		return 0, err
 	}
@@ -129,7 +144,8 @@ func (r *Runner) Run(paths []string) (int, error) {
 			info, pkg := typeCheckWithImporter(fset, dir, parsed, imports.resolve(dir, parsed))
 
 			for i, pf := range parsed {
-				fileOffenses := r.runCops(fset, pf, info, pkg, sharedFiles, exclusions)
+				fileOffenses := known.filter(r.runCops(fset, pf, info, pkg, sharedFiles, exclusions))
+				known.saw(parsedPaths[i])
 				filesInspected++
 				r.Reporter.FileFinished(parsedPaths[i], fileOffenses)
 				allOffenses = append(allOffenses, fileOffenses...)
@@ -137,14 +153,15 @@ func (r *Runner) Run(paths []string) (int, error) {
 		}
 	} else {
 		for _, path := range files {
-			f, parseErr := parser.ParseFile(fset, path, nil, parser.ParseComments|parser.SkipObjectResolution)
-			if parseErr != nil {
+			f, err := parser.ParseFile(fset, path, nil, parser.ParseComments|parser.SkipObjectResolution)
+			if err != nil {
 				// Surface the parse failure as a reporter event with no offenses.
 				r.Reporter.FileFinished(path, nil)
 				continue
 			}
 
-			fileOffenses := r.runCops(fset, f, nil, nil, sharedFiles, exclusions)
+			fileOffenses := known.filter(r.runCops(fset, f, nil, nil, sharedFiles, exclusions))
+			known.saw(path)
 			filesInspected++
 			r.Reporter.FileFinished(path, fileOffenses)
 			allOffenses = append(allOffenses, fileOffenses...)
@@ -153,13 +170,23 @@ func (r *Runner) Run(paths []string) (int, error) {
 
 	// Whole-program cops run once over the loaded program rather than once
 	// per file. They are independent of the file loop above.
+	programLoaded := false
 	if len(r.ProgramCops) > 0 {
-		programOffenses := r.runProgramCops(paths, exclusions)
-		allOffenses = append(allOffenses, programOffenses...)
+		var programOffenses []cop.Offense
+		programOffenses, programLoaded = r.runProgramCops(paths, exclusions)
+		allOffenses = append(allOffenses, known.filter(programOffenses)...)
 	}
 
-	// Sort offenses by file, then line, then column.
-	slices.SortFunc(allOffenses, func(a, b cop.Offense) int {
+	if !record {
+		allOffenses = append(allOffenses, known.stale(func(name string) bool {
+			return slices.ContainsFunc(r.Cops, func(c cop.Cop) bool { return c.Name() == name }) ||
+				programLoaded && slices.ContainsFunc(r.ProgramCops, func(c prog.Cop) bool { return c.Name() == name })
+		})...)
+	}
+
+	// Sort offenses by file, then line, then column. Offenses at the same
+	// place keep their order: the stale entries of a file share one.
+	slices.SortStableFunc(allOffenses, func(a, b cop.Offense) int {
 		if a.Pos.Filename != b.Pos.Filename {
 			return strings.Compare(a.Pos.Filename, b.Pos.Filename)
 		}
@@ -171,15 +198,32 @@ func (r *Runner) Run(paths []string) (int, error) {
 
 	r.Reporter.Finish(allOffenses, filesInspected)
 
+	if record {
+		if err := known.write(); err != nil {
+			return 0, err
+		}
+	}
 	return len(allOffenses), nil
+}
+
+// loadBaseline opens the baseline for one run. It is nil without one.
+func (r *Runner) loadBaseline(record bool) (*baseline, error) {
+	if r.baselinePath == "" {
+		return nil, nil
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return nil, fmt.Errorf("resolving the baseline: %w", err)
+	}
+	return openBaseline(r.baselinePath, wd, record)
 }
 
 // exclusions prepares the exclude patterns once for a run.
 func (r *Runner) exclusions() (*config.Exclusions, error) {
-	wd, wdErr := os.Getwd()
+	wd, errWd := os.Getwd()
 	exclusions, err := r.Config.Exclusions(wd)
-	if err != nil && wdErr != nil {
-		return nil, fmt.Errorf("%w: %w", err, wdErr)
+	if err != nil && errWd != nil {
+		return nil, fmt.Errorf("%w: %w", err, errWd)
 	}
 	return exclusions, err
 }
@@ -245,8 +289,9 @@ func (r *Runner) parseFiles(fset *token.FileSet, paths []string) ([]*ast.File, [
 // other offenses are passed through the same suppression machinery as file
 // cops, resolved per-file from the offense's own position. A load failure is
 // reported as a diagnostic line and yields no offenses — whole-program
-// analysis is best-effort, never fatal.
-func (r *Runner) runProgramCops(paths []string, exclusions *config.Exclusions) []cop.Offense {
+// analysis is best-effort, never fatal. The second result reports whether the
+// program loaded, and so whether the cops ran.
+func (r *Runner) runProgramCops(paths []string, exclusions *config.Exclusions) ([]cop.Offense, bool) {
 	patterns := loadPatterns(paths)
 	var program *prog.Program
 	var err error
@@ -257,7 +302,7 @@ func (r *Runner) runProgramCops(paths []string, exclusions *config.Exclusions) [
 	}
 	if err != nil {
 		writef(os.Stderr, "whole-program analysis skipped: %v\n", err)
-		return nil
+		return nil, false
 	}
 
 	var raw []cop.Offense
@@ -274,7 +319,7 @@ func (r *Runner) runProgramCops(paths []string, exclusions *config.Exclusions) [
 		}
 	}
 
-	return r.filterSuppressed(program.Fset, raw)
+	return r.filterSuppressed(program.Fset, raw), true
 }
 
 // filterSuppressed drops whole-program offenses that fall on a line carrying
