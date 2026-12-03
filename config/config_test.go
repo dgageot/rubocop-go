@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -216,4 +217,35 @@ func TestLoad_ExcludeKeepsDecodedFields(t *testing.T) {
 			assert.Equal(t, tc.cops, cfg.Cops)
 		})
 	}
+}
+
+func TestModelFile(t *testing.T) {
+	elsewhere := filepath.Join(t.TempDir(), "layers.json")
+	path := writeConfig(t, "cops:\n"+
+		"  Architecture/Layers:\n    model: arch/layers.yml\n"+
+		"  Custom/Elsewhere:\n    model: "+strconv.Quote(filepath.ToSlash(elsewhere))+"\n"+
+		"  Lint/OsExit:\n    enabled: true\n")
+
+	cfg, err := config.Load(path)
+	require.NoError(t, err)
+
+	model, ok := cfg.ModelFile("Architecture/Layers")
+	assert.True(t, ok)
+	assert.Equal(t, filepath.Join(filepath.Dir(path), "arch", "layers.yml"), model, "a relative name starts at the configuration file")
+
+	model, ok = cfg.ModelFile("Custom/Elsewhere")
+	assert.True(t, ok)
+	assert.Equal(t, elsewhere, model)
+
+	_, ok = cfg.ModelFile("Lint/OsExit")
+	assert.False(t, ok)
+	assert.False(t, cfg.IsEnabledWithDefault("Architecture/Layers", false), "naming a model does not enable a cop")
+}
+
+func TestModelFileOfAConfigurationThatLoadDidNotRead(t *testing.T) {
+	_, ok := config.DefaultConfig().ModelFile("Architecture/Layers")
+	assert.False(t, ok)
+
+	_, ok = (*config.Config)(nil).ModelFile("Architecture/Layers")
+	assert.False(t, ok)
 }

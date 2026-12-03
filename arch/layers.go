@@ -10,6 +10,9 @@ import (
 	"github.com/dgageot/rubocop-go/cop"
 )
 
+// LayersName is the name of the cop that [NewLayers] returns.
+const LayersName = "Architecture/Layers"
+
 // NewLayers returns the cop that keeps the packages of model.Module in their
 // layers. It reports each import of a package whose layer the layer of the
 // importing package does not allow, with the purpose of that layer as the
@@ -29,10 +32,10 @@ import (
 // repeats a layer name or a package pattern, or allows an unknown layer.
 func NewLayers(model Model) (*cop.Func, error) {
 	if err := model.validate(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("arch: %w", err)
 	}
 	return cop.New(cop.Meta{
-		Name:        "Architecture/Layers",
+		Name:        LayersName,
 		Description: "Packages must import only the layers that their own layer allows",
 		Severity:    cop.Error,
 	}, func(p *cop.Pass) {

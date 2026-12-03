@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/dgageot/rubocop-go/arch"
 	"github.com/dgageot/rubocop-go/config"
 	"github.com/dgageot/rubocop-go/cop"
 	"github.com/dgageot/rubocop-go/cops"
@@ -34,7 +35,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	fileCops, programCops := selectCops(cfg)
-	r := runner.New(fileCops, cfg, stdout).
+	modelCops, err := selectModelCops(cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
+	}
+	r := runner.New(append(fileCops, modelCops...), cfg, stdout).
 		WithProgramCops(programCops)
 
 	offenseCount, err := r.Run(paths)
@@ -68,4 +74,27 @@ func selectCops(cfg *config.Config) ([]cop.Cop, []prog.Cop) {
 		}
 	}
 	return fileCops, programCops
+}
+
+// selectModelCops returns the cops that cfg enables and that check the code
+// against a model, which their entry names in its model key. The catalog
+// cannot hold them: its constructors take no argument. Like the opt-in cops
+// of the catalog, they run only with an explicit enabled value.
+func selectModelCops(cfg *config.Config) ([]cop.Cop, error) {
+	if !cfg.IsEnabledWithDefault(arch.LayersName, false) {
+		return nil, nil
+	}
+	path, ok := cfg.ModelFile(arch.LayersName)
+	if !ok {
+		return nil, fmt.Errorf("%s needs a model: name its file in the model key of the entry", arch.LayersName)
+	}
+	model, err := arch.LoadModel(path)
+	if err != nil {
+		return nil, err
+	}
+	layers, err := arch.NewLayers(model)
+	if err != nil {
+		return nil, err
+	}
+	return []cop.Cop{layers}, nil
 }

@@ -20,6 +20,8 @@ import (
 // exclude patterns. A YAML decoder that fills a Config directly ignores the
 // exclude lists, and a YAML encoder does not write them. A copy of a loaded
 // Config keeps its patterns. Changes to Cops do not add or remove patterns.
+//
+// The same holds for the model that an entry names: see [Config.ModelFile].
 type Config struct {
 	// DefaultCops controls cops that have no explicit enabled value. Nil (the
 	// key is omitted) behaves like true: each cop keeps its default status.
@@ -36,6 +38,10 @@ type Config struct {
 	// exclude holds the validated exclude patterns that Load read, by cop
 	// name. It has only entries with patterns, and it is nil without them.
 	exclude map[string][]pattern
+
+	// models holds the model files that Load read, by cop name, as absolute
+	// paths. It is nil without them.
+	models map[string]string
 }
 
 // CopConfig represents per-cop configuration.
@@ -44,11 +50,12 @@ type CopConfig struct {
 	Severity string `yaml:"severity,omitempty"`
 }
 
-// excludeFile is the part of a configuration file that Config does not
-// decode: the exclude list of each cops entry.
-type excludeFile struct {
+// entryKeys is the part of a configuration file that Config does not decode:
+// the exclude list and the model of each cops entry.
+type entryKeys struct {
 	Cops map[string]struct {
 		Exclude []string `yaml:"exclude"`
+		Model   string   `yaml:"model"`
 	} `yaml:"cops"`
 }
 
@@ -67,6 +74,8 @@ func DefaultConfig() *Config {
 // directory of path as the root of the patterns, so a later change of the
 // working directory does not move it. It returns an error for an invalid
 // exclude list or pattern, also in an entry for an unknown or disabled cop.
+//
+// Load reads the model key of each cops entry too. See [Config.ModelFile].
 func Load(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -80,8 +89,8 @@ func Load(path string) (*Config, error) {
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
-	// Config has no exclude field, so decode the exclude lists separately.
-	var file excludeFile
+	// Config has no exclude or model field, so decode those keys separately.
+	var file entryKeys
 	if err := yaml.Unmarshal(data, &file); err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
@@ -95,8 +104,36 @@ func Load(path string) (*Config, error) {
 	if cfg.exclude, err = file.compile(); err != nil {
 		return nil, err
 	}
+	for name, entry := range file.Cops {
+		if entry.Model == "" {
+			continue
+		}
+		if cfg.models == nil {
+			cfg.models = make(map[string]string)
+		}
+		model := filepath.FromSlash(entry.Model)
+		if !filepath.IsAbs(model) {
+			model = filepath.Join(dir, model)
+		}
+		cfg.models[name] = model
+	}
 
 	return cfg, nil
+}
+
+// ModelFile returns the file that the entry of the named cop gives in its
+// model key: what a cop such as Architecture/Layers checks the code against.
+// A relative name is resolved from the directory of the configuration file.
+// The second result is false when the entry names no model.
+//
+// Only [Load] reads the key. Naming a model does not enable a cop, and the
+// file is not read here: the program that builds the cop loads it.
+func (c *Config) ModelFile(copName string) (string, bool) {
+	if c == nil {
+		return "", false
+	}
+	model, ok := c.models[copName]
+	return model, ok
 }
 
 // IsEnabled returns whether a cop is enabled in this config.
