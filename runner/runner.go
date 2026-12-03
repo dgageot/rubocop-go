@@ -137,8 +137,8 @@ func (r *Runner) Run(paths []string) (int, error) {
 		}
 	} else {
 		for _, path := range files {
-			f, parseErr := parser.ParseFile(fset, path, nil, parser.ParseComments|parser.SkipObjectResolution)
-			if parseErr != nil {
+			f, err := parser.ParseFile(fset, path, nil, parser.ParseComments|parser.SkipObjectResolution)
+			if err != nil {
 				// Surface the parse failure as a reporter event with no offenses.
 				r.Reporter.FileFinished(path, nil)
 				continue
@@ -176,10 +176,10 @@ func (r *Runner) Run(paths []string) (int, error) {
 
 // exclusions prepares the exclude patterns once for a run.
 func (r *Runner) exclusions() (*config.Exclusions, error) {
-	wd, wdErr := os.Getwd()
+	wd, errWd := os.Getwd()
 	exclusions, err := r.Config.Exclusions(wd)
-	if err != nil && wdErr != nil {
-		return nil, fmt.Errorf("%w: %w", err, wdErr)
+	if err != nil && errWd != nil {
+		return nil, fmt.Errorf("%w: %w", err, errWd)
 	}
 	return exclusions, err
 }

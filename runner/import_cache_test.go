@@ -380,10 +380,10 @@ func TestImportResolverFallsBackForImportCycles(t *testing.T) {
 		require.NoError(t, err)
 		local := resolveImports(filepath.Dir(path), []*ast.File{file})
 		shared := resolver.resolve(filepath.Dir(path), []*ast.File{file})
-		_, wantErr := local.Import("example.test/" + name)
-		pkg, gotErr := shared.Import("example.test/" + name)
-		assert.Equal(t, wantErr == nil, gotErr == nil, name)
-		if gotErr == nil {
+		_, errWant := local.Import("example.test/" + name)
+		pkg, errGot := shared.Import("example.test/" + name)
+		assert.Equal(t, errWant == nil, errGot == nil, name)
+		if errGot == nil {
 			assert.NotNil(t, pkg.Scope().Lookup("Value"))
 		}
 	}
