@@ -79,21 +79,22 @@ func validPattern(pattern string) bool {
 		!strings.ContainsAny(pattern, "\\*?[] \t\n\r")
 }
 
-// layerOf returns the layer of the package in dir, a directory of the module.
-// It is empty when no layer selects the package.
-func (m Model) layerOf(dir string) string {
-	best, layer := -1, ""
+// LayerOf returns the layer that holds the package in dir, a clean,
+// slash-separated directory of the module, where "." is its root. The second
+// result is false when no layer selects the package.
+func (m Model) LayerOf(dir string) (Layer, bool) {
+	best, layer := -1, Layer{}
 	for _, l := range m.Layers {
 		for _, pattern := range l.Patterns {
 			if !cop.MatchPackage(pattern, dir) {
 				continue
 			}
 			if s := specificity(pattern); s > best {
-				best, layer = s, l.Name
+				best, layer = s, l
 			}
 		}
 	}
-	return layer
+	return layer, best >= 0
 }
 
 // specificity ranks the patterns that select one package: its own directory

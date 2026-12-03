@@ -29,19 +29,14 @@ func NewLayers(model Model) (*cop.Func, error) {
 	if err := model.validate(); err != nil {
 		return nil, err
 	}
-	allows := map[string][]string{}
-	for _, l := range model.Layers {
-		allows[l.Name] = l.Allows
-	}
-
 	return cop.New(cop.Meta{
 		Name:        "Architecture/Layers",
 		Description: "Packages must import only the layers that their own layer allows",
 		Severity:    cop.Error,
 	}, func(p *cop.Pass) {
 		rel, _ := p.ModuleRelPath()
-		from := model.layerOf(path.Dir(rel))
-		if from == "" {
+		from, layered := model.LayerOf(path.Dir(rel))
+		if !layered {
 			return
 		}
 		p.ForEachImport(func(imp *ast.ImportSpec) {
@@ -50,11 +45,11 @@ func NewLayers(model Model) (*cop.Func, error) {
 			if !local {
 				return
 			}
-			to := model.layerOf(dir)
-			if to == "" || to == from || slices.Contains(allows[from], to) {
+			to, layered := model.LayerOf(dir)
+			if !layered || to.Name == from.Name || slices.Contains(from.Allows, to.Name) {
 				return
 			}
-			p.Reportf(imp.Path, "layer %q must not import layer %q (%s)", from, to, imported)
+			p.Reportf(imp.Path, "layer %q must not import layer %q (%s)", from.Name, to.Name, imported)
 		})
 	}, cop.WithScope(func(p *cop.Pass) bool {
 		module, ok := p.ModulePath()

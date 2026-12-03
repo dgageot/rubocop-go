@@ -118,6 +118,27 @@ func TestLayersPreferAPackageOverATreeAndADeeperTreeOverAShallowerOne(t *testing
 	)
 }
 
+func TestLayerOf(t *testing.T) {
+	for dir, want := range map[string]string{
+		".":                       "Commands",
+		"cmd/tool/sub":            "Commands",
+		"pkg/runtime":             "Runtime",
+		"pkg/runtime/types":       "Types",
+		"pkg/runtime/types/codec": "Runtime",
+		"pkg/runtime/cache/lru":   "Storage",
+		"pkg/store":               "Storage",
+	} {
+		layer, ok := model().LayerOf(dir)
+		assert.True(t, ok, dir)
+		assert.Equal(t, want, layer.Name, dir)
+	}
+}
+
+func TestLayerOfAPackageThatNoLayerSelects(t *testing.T) {
+	_, ok := model().LayerOf("pkg/store/sql")
+	assert.False(t, ok, "pkg/store selects that package alone")
+}
+
 func TestLayersHoldTheRootPackage(t *testing.T) {
 	assert.Empty(t, check(t, "main.go", importsStore))
 	assert.Equal(t,
